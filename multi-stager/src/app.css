@@ -1,0 +1,128 @@
+@import "tailwindcss";
+
+:root {
+	--bg: #f5f7fb;
+	--text: #121826;
+	--nav-bg: #eaf0ff;
+	--link: #1d4ed8;
+	--border: rgba(15, 23, 42, 0.12);
+	--btn-bg: #dfe9ff;
+	--btn-text: #122033;
+	--btn-border: rgba(29, 78, 216, 0.15);
+	--btn-hover-bg: #cfe0ff;
+	--bg-unlit: #e5e7eb;
+	--bg-lit: #93c5fd;
+}
+
+:root[data-theme='light'] {
+	--bg: #f5f7fb;
+	--text: #121826;
+	--nav-bg: #eaf0ff;
+	--link: #1d4ed8;
+	--border: rgba(15, 23, 42, 0.12);
+	--btn-bg: #dfe9ff;
+	--btn-text: #122033;
+	--btn-border: rgba(29, 78, 216, 0.15);
+	--btn-hover-bg: #cfe0ff;
+	--bg-unlit: #e5e7eb;
+	--bg-lit: #93c5fd;
+}
+
+:root[data-theme='marathon'] {
+	--bg: #0b0b0d;
+	--nav-bg: #131316;
+	--bg-unlit: #1e1f24;
+	--bg-lit: #646778;
+	--text: rgba(164, 203, 22, 0.9);
+	--link: rgba(164, 203, 22, 0.9);
+	--border: rgba(164, 203, 22, 0.2);
+	--btn-bg: #1f1f22;
+	--btn-text: rgba(164,203,22,0.95);
+	--btn-border: rgba(164,203,22,0.12);
+	--btn-hover-bg: #313135;
+}
+
+:root[data-theme='midnight'] {
+	--bg: #090b14;
+	--text: #dfe7ff;
+	--nav-bg: #111827;
+	--link: #8ab4ff;
+	--border: rgba(138, 180, 255, 0.24);
+	--btn-bg: #1a2335;
+	--btn-text: #edf4ff;
+	--btn-border: rgba(138,180,255,0.18);
+	--btn-hover-bg: #27324a;
+	--bg-unlit: #1e293b;
+	--bg-lit: #60a5fa;
+}
+
+:root[data-theme='forest'] {
+	--bg: #f3f8f2;
+	--text: #172b1d;
+	--nav-bg: #dfeee1;
+	--link: #186b45;
+	--border: rgba(24, 107, 69, 0.18);
+	--btn-bg: #d7f0dc;
+	--btn-text: #163f2b;
+	--btn-border: rgba(24,107,69,0.15);
+	--btn-hover-bg: #c5e7cd;
+	--bg-unlit: #cfe7d7;
+	--bg-lit: #4d9a6d;
+}
+
+:root[data-theme='sunset'] {
+	--bg: #fff5f1;
+	--text: #332016;
+	--nav-bg: #ffe5dc;
+	--link: #b45309;
+	--border: rgba(180, 83, 9, 0.18);
+	--btn-bg: #f7d8bf;
+	--btn-text: #3b1d0c;
+	--btn-border: rgba(180,83,9,0.16);
+	--btn-hover-bg: #f1c7a1;
+	--bg-unlit: #f6d0bb;
+	--bg-lit: #f59e0b;
+}
+
+:root[data-theme='contrast'] {
+	--bg: #000000;
+	--text: #f5f5f5;
+	--nav-bg: #111111;
+	--link: #ffffff;
+	--border: rgba(255, 255, 255, 0.25);
+	--btn-bg: #1a1a1a;
+	--btn-text: #ffffff;
+	--btn-border: rgba(255,255,255,0.35);
+	--btn-hover-bg: #2a2a2a;
+	--bg-unlit: #262626;
+	--bg-lit: #a3e635;
+}
+
+html, body {
+	background: var(--bg);
+	color: var(--text);
+	transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+button {
+	background: var(--btn-bg);
+	color: var(--btn-text);
+	border: 1px solid var(--btn-border);
+	padding: 0.35rem 0.6rem;
+	border-radius: 4px;
+	cursor: pointer;
+}
+
+button:hover,
+button:focus {
+	background: var(--btn-hover-bg);
+	outline: none;
+}
+
+select {
+	padding: 0.25rem 0.5rem;
+	background: var(--btn-bg);
+	color: var(--btn-text);
+	border: 1px solid var(--btn-border);
+	border-radius: 4px;
+}
