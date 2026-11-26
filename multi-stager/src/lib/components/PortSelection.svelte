@@ -1,26 +1,55 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
-  import { availablePortsStore, keepValidSelections, refreshAvailablePorts } from '$lib/utils/ports';
+  import { onDestroy, onMount } from 'svelte';
+  import { availablePortsStore, refreshAvailablePorts } from '$lib/utils/ports';
+  import { loadSelectedPorts, saveSelectedPorts } from '$lib/utils/selectedPorts';
 
   let availablePorts: string[] = [];
   export let selectedPorts: string[] = [];
   let portsLoading = true;
   let portsError = '';
+  let selectionError = '';
+  let selectionLoading = true;
+  let savingSelection = false;
+  $: unavailableSelectedPorts = selectedPorts.filter((port) => !availablePorts.includes(port));
 
   const unsubscribe = availablePortsStore.subscribe((state) => {
     availablePorts = state.ports;
     portsLoading = state.loading;
     portsError = state.error ?? '';
 
-    if (state.initialized) {
-      selectedPorts = keepValidSelections(selectedPorts, availablePorts);
-    }
   });
 
   onDestroy(unsubscribe);
 
+  onMount(async () => {
+    try {
+      selectedPorts = await loadSelectedPorts();
+    } catch (error) {
+      selectionError = `Unable to load saved COM port selections: ${error instanceof Error ? error.message : String(error)}`;
+    } finally {
+      selectionLoading = false;
+    }
+  });
+
   async function loadPorts() {
     await refreshAvailablePorts(true);
+  }
+
+  async function togglePort(port: string) {
+    const nextSelection = selectedPorts.includes(port)
+      ? selectedPorts.filter((selectedPort) => selectedPort !== port)
+      : [...selectedPorts, port];
+
+    savingSelection = true;
+    selectionError = '';
+    try {
+      await saveSelectedPorts(nextSelection);
+      selectedPorts = nextSelection;
+    } catch (error) {
+      selectionError = `Unable to save COM port selections: ${error instanceof Error ? error.message : String(error)}`;
+    } finally {
+      savingSelection = false;
+    }
   }
 </script>
 
@@ -37,20 +66,33 @@
     {:else}
       {#each availablePorts as port}
         <li class="py-1">
-          <button type="button" class:selected={selectedPorts.includes(port)} on:click={() => {
-            const idx = selectedPorts.indexOf(port);
-            if (idx === -1) selectedPorts = [...selectedPorts, port];
-            else selectedPorts = selectedPorts.filter((p) => p !== port);
-          }}>{port}</button>
+          <button
+            type="button"
+            class:selected={selectedPorts.includes(port)}
+            disabled={selectionLoading || savingSelection}
+            on:click={() => togglePort(port)}
+          >{port}</button>
         </li>
       {/each}
     {/if}
   </ul>
 
+  {#if selectionLoading}
+    <p class="selection-summary">Loading saved selections...</p>
+  {:else}
     <p class="selection-summary">
       {selectedPorts.length} port{selectedPorts.length === 1 ? '' : 's'} selected
     </p>
-    <button type="button" on:click={loadPorts}>Refresh Ports</button>
+  {/if}
+  {#if unavailableSelectedPorts.length > 0}
+    <p class="selection-summary">
+      Saved but not currently connected: {unavailableSelectedPorts.join(', ')}
+    </p>
+  {/if}
+  {#if selectionError}
+    <p class="error" role="alert">{selectionError}</p>
+  {/if}
+  <button type="button" on:click={loadPorts}>Refresh Ports</button>
 </div>
 
 <style>
@@ -60,15 +102,23 @@
     gap: 0.35rem;
   }
 
+  .port-list {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0.25rem 0;
+    padding: 0;
+    list-style: none;
+  }
+
   label {
     font-weight: 600;
   }
 
-  select {
-    min-height: 7rem;
-    padding: 0.5rem;
-    border: 1px solid #ccc;
-    border-radius: 0.375rem;
+  .port-list li {
+    padding: 0;
   }
 
   .selection-summary {
@@ -77,12 +127,16 @@
     color: #666;
   }
 
-
-  .port-list button.selected {
-    background:var(--bg-lit);
+  .port-selection > button {
+    align-self: flex-start;
+    width: fit-content;
   }
 
-  .port-list .error {
+  .port-list button.selected {
+    background: var(--bg-lit);
+  }
+
+  .error {
     color: #b91c1c;
   }
 </style>

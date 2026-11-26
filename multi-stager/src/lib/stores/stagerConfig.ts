@@ -1,8 +1,30 @@
 import { invoke } from '@tauri-apps/api/core';
 
+export type FileTileId = 'certificate' | 'firmware' | 'personality' | 'ble';
+
+const defaultFileOrder: FileTileId[] = ['certificate', 'firmware', 'personality', 'ble'];
+
+function normalizeFileOrder(order: string[] | undefined): FileTileId[] {
+  const validIds = new Set<string>(defaultFileOrder);
+  const normalized: FileTileId[] = [];
+
+  for (const id of order ?? []) {
+    if (validIds.has(id) && !normalized.includes(id as FileTileId)) {
+      normalized.push(id as FileTileId);
+    }
+  }
+
+  for (const id of defaultFileOrder) {
+    if (!normalized.includes(id)) normalized.push(id);
+  }
+
+  return normalized;
+}
+
 export type StagerConfig = {
   selectedPorts: string[];
   SelectedPorts?: string[];
+  fileOrder: FileTileId[];
   pushCertificate: boolean;
   pushFirmware: boolean;
   pushPersonality: boolean;
@@ -17,6 +39,7 @@ export type StagerConfig = {
 export const initialStagerConfig: StagerConfig = {
   selectedPorts: [],
   SelectedPorts: [],
+  fileOrder: [...defaultFileOrder],
   pushCertificate: false,
   pushFirmware: false,
   pushPersonality: false,
@@ -31,6 +54,7 @@ export const initialStagerConfig: StagerConfig = {
 export class StagerConfigStore {
   selectedPorts: string[] = [];
   SelectedPorts: string[] = [];
+  fileOrder: FileTileId[] = [...defaultFileOrder];
   pushCertificate = false;
   pushFirmware = false;
   pushPersonality = false;
@@ -49,6 +73,7 @@ export class StagerConfigStore {
     const merged = { ...this.toJSON(), ...patch };
     this.selectedPorts = merged.selectedPorts ?? merged.SelectedPorts ?? [];
     this.SelectedPorts = this.selectedPorts;
+    this.fileOrder = normalizeFileOrder(merged.fileOrder);
     this.pushCertificate = merged.pushCertificate ?? false;
     this.pushFirmware = merged.pushFirmware ?? false;
     this.pushPersonality = merged.pushPersonality ?? false;
@@ -64,6 +89,7 @@ export class StagerConfigStore {
     return {
       selectedPorts: [...this.selectedPorts],
       SelectedPorts: [...this.SelectedPorts],
+      fileOrder: [...this.fileOrder],
       pushCertificate: this.pushCertificate,
       pushFirmware: this.pushFirmware,
       pushPersonality: this.pushPersonality,

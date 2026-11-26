@@ -17,6 +17,8 @@ const CONFIG_FILE_NAME: &str = "stager-config.json";
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
     pub selected_ports: Vec<String>,
+    #[serde(default)]
+    pub file_order: Vec<String>,
     pub push_certificate: bool,
     pub push_firmware: bool,
     pub push_personality: bool,
@@ -31,6 +33,12 @@ impl AppConfig {
     fn default_config() -> Self {
         Self {
             selected_ports: Vec::new(),
+            file_order: vec![
+                "certificate".to_string(),
+                "firmware".to_string(),
+                "personality".to_string(),
+                "ble".to_string(),
+            ],
             push_certificate: false,
             push_firmware: false,
             push_personality: false,
@@ -67,6 +75,17 @@ fn read_app_config(app: &tauri::AppHandle) -> Result<AppConfig, String> {
         .map_err(|err| format!("Failed to deserialize config: {}", err))
 }
 
+fn write_app_config(app: &tauri::AppHandle, config: &AppConfig) -> Result<(), String> {
+    let config_path = app_config_path(app)?;
+    let json = serde_json::to_string_pretty(config)
+        .map_err(|err| format!("Failed to serialize config: {}", err))?;
+
+    fs::write(&config_path, json)
+        .map_err(|err| format!("Failed to save config {}: {}", config_path.display(), err))?;
+
+    Ok(())
+}
+
 #[tauri::command]
 fn get_stager_config(app: tauri::AppHandle) -> Result<AppConfig, String> {
     read_app_config(&app)
@@ -74,14 +93,57 @@ fn get_stager_config(app: tauri::AppHandle) -> Result<AppConfig, String> {
 
 #[tauri::command]
 fn save_stager_config(app: tauri::AppHandle, config: AppConfig) -> Result<(), String> {
-    let config_path = app_config_path(&app)?;
-    let json = serde_json::to_string_pretty(&config)
-        .map_err(|err| format!("Failed to serialize config: {}", err))?;
+    write_app_config(&app, &config)
+}
 
-    fs::write(&config_path, json)
-        .map_err(|err| format!("Failed to save config {}: {}", config_path.display(), err))?;
+#[tauri::command]
+fn get_selected_ports(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+    Ok(read_app_config(&app)?.selected_ports)
+}
 
-    Ok(())
+#[tauri::command]
+fn set_selected_ports(app: tauri::AppHandle, selected_ports: Vec<String>) -> Result<(), String> {
+    let mut config = read_app_config(&app)?;
+    config.selected_ports = selected_ports;
+    write_app_config(&app, &config)
+}
+
+#[tauri::command]
+fn set_file_order(app: tauri::AppHandle, file_order: Vec<String>) -> Result<(), String> {
+    let mut config = read_app_config(&app)?;
+    config.file_order = file_order;
+    write_app_config(&app, &config)
+}
+
+#[tauri::command]
+fn set_file_selection(
+    app: tauri::AppHandle,
+    file_type: String,
+    path: String,
+    enabled: bool,
+) -> Result<(), String> {
+    let mut config = read_app_config(&app)?;
+    match file_type.as_str() {
+        "certificate" => {
+            config.certificate_path = path;
+            config.push_certificate = enabled;
+        }
+        "firmware" => {
+            config.firmware_path = path;
+            config.push_firmware = enabled;
+        }
+        "personality" => {
+            config.personality_path = path;
+            config.push_personality = enabled;
+        }
+        "ble" => {
+            config.ble_path = path;
+            config.push_ble = enabled;
+        }
+        _ => return Err(format!("Unknown file selection type: {}", file_type)),
+    }
+
+    write_app_config(&app, &config)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -217,7 +279,11 @@ pub fn run() {
             close_com_port,
             write_to_com_port,
             get_stager_config,
-            save_stager_config
+            save_stager_config,
+            get_selected_ports,
+            set_selected_ports,
+            set_file_order,
+            set_file_selection
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
