@@ -72,15 +72,15 @@
   --bg-active: #e8e8e8;
   --bg-tab-inactive: #f8f8f8;
   --bg-tab-active: #ffffff;
-  --border: #e5e5e5;
-  --border-strong: #cecece;
-  --border-input: #cecece;
+  --border: #dcdcdc;
+  --border-strong: #c2c2c2;
+  --border-input: #b4b4b4;
   --focus: #005fb8;
   --fg: #3b3b3b;
   --fg-strong: #1f1f1f;
-  --fg-muted: #717171;
-  --fg-dim: #8b949e;
-  --fg-activity: #616161;
+  --fg-muted: #595959; /* darker than VS Code's #717171 for readability (~6.6:1) */
+  --fg-dim: #6b6b6b; /* was #8b949e (3:1) — now ~5:1 */
+  --fg-activity: #4f4f4f;
   --fg-activity-active: #1f1f1f;
   --accent: #005fb8;
   --btn-bg: #005fb8;
@@ -91,7 +91,7 @@
   --btn2-fg: #3b3b3b;
   --statusbar-bg: #f8f8f8;
   --statusbar-fg: #3b3b3b;
-  --statusbar-border: #e5e5e5;
+  --statusbar-border: #dcdcdc;
   --statusbar-run-bg: #005fb8;
   --statusbar-run-fg: #ffffff;
   --statusbar-hover: rgba(0, 0, 0, 0.08);
@@ -102,9 +102,9 @@
   --fail: #cf222e;
   --fail-fg: #cf222e;
   --warn: #bf8700;
-  --warn-fg: #9a6700;
+  --warn-fg: #7d5600;
   --info: #0969da;
-  --neutral: #6e7781;
+  --neutral: #57606a;
   --progress: #005fb8;
   --scrollbar: rgba(100, 100, 100, 0.4);
   --scrollbar-hover: rgba(100, 100, 100, 0.7);

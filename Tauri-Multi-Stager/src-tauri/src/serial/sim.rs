@@ -569,30 +569,54 @@ impl SimTransport {
         (gprs, srvr, gps)
     }
 
+    /// Status screen, laid out like a real MTU4 capture
+    /// (Multi-ML-1.0/playground/info.txt): 28 lines, one `\r\n` each, no
+    /// blank line between rows. Redrawn every second while it is open.
     fn draw_status(&mut self) {
         let (gprs, srvr, gps) = self.link_state();
         let t = self.uptime();
         let now = chrono::Local::now().format("%d/%m/%y,%H:%M:%S");
+        let sig = if gprs == "Connected" {
+            "18 = 58 Percent"
+        } else {
+            "255 = 0 Percent"
+        };
+        let srvr = if srvr == "Connected" {
+            "Connected    "
+        } else {
+            "Not Connected "
+        };
+        let sats = if gps == "TRUE" { 8 } else { 0 };
+        let bt_tail = &self.imei[self.imei.len().saturating_sub(6)..];
         let s = format!(
-            "\x1b[2J\r\t\t\tStatus Screen\r\n\r\n\
-{fam} Time\t:{now} \tUptime: 00.{h:02}:{m:02}:{s:02}\r\n\
+            "\x1b[2J\r\t\t\tStatus Screen\r\n\
+\r\n\
+{fam} Time\t:{now} \tUptime: {h:02}:{m:02}:{s:02}\r\n\
 IMEI\t\t:{imei}\tSimulated modem: SIM{idx}\r\n\
 Ver\t\t:{ver}\tcrc 0x96c0 size:{size}\r\n\
-Sig Q\t\t:18 = 58 Percent \r\n\
-GPRS\t\t:{gprs}  \r\n\
+Sig Q\t\t:{sig} \r\n\
+GPRS\t\t:{gprs}\r\n\
 IP\t\t:10.24.10.{idx}\r\n\
 IMSI\t\t:20404718021{idx:04}\r\n\
 ICCID\t\t:{iccid}\r\n\
 SRVR\t\t:{ip}\t\t{srvr}\t5432\r\n\
 Power Retain\t:7200\tSleep: 43200=0\tRe-try: 6 \r\n\
+VIN\t\t:                 \tDriverId :Unknown\r\n\
+VRN\t\t:               \r\n\
 \r\n\
-Latitude\t: 53.01371383\tPower\t\t:On (15.78v)\r\n\
-Longitude\t: -1.31501830\tIgnition\t:On\r\n\
-GPSFix\t\t:{gps} FC 5  \r\n\
-Num Sats\t:12\r\n\
-GPS AvCNO\t:24.44\t\tBT name\t\t:{fam}-{idx:06}\r\n\
-\r\n\
-Commissioning field: \r\n\r\n",
+GPSVer\t\t:HW:00040007\tSW:7.03 (45969)\r\n\
+Latitude\t: 53.03206634\tPower\t\t:On (24.79v)\r\n\
+Longitude\t: -1.46555531\tIgnition\t:On\r\n\
+GPSFix\t\t:{gps} FC 25  \tCh1 'Camera'\t:Low\t(DPD)\r\n\
+Num Sats\t:{sats}\t\tCh2 'Unknown'\t:High\t(DPU)\r\n\
+Speed\t\t:  0.385215\tCh3 'Unknown'\t:High\t(DPU)\r\n\
+Course\t\t:  0.000000\tCh4 'PTO'\t:High\t(DPU)\r\n\
+Distance\t:0000010301\tShut Down\t:7200s\r\n\
+GPS Antenna\t:0\t\tBatt Capacity\t:unknown (3.78v)\r\n\
+GPS err (fHacc)\t:6.50\t\tCharge State\t:Fault\r\n\
+GPS AvCNO\t:22.54\t\tBT name\t\t:{fam}-{bt_tail}\r\n\
+GPS err (HDOP)\t:0.96\r\n\
+Commissioning field: \r\n",
             fam = self.family,
             h = t / 3600,
             m = (t / 60) % 60,

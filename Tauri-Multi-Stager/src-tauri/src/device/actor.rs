@@ -12,6 +12,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use super::history::ClearHomeFilter;
 use super::{DeviceCmd, DeviceEvents, DeviceShared, ProgressFn};
 use crate::parsing::fields::{self, ScreenFields};
 use crate::protocol::markers::DOWNLOAD_PROMPT_LOWER;
@@ -30,6 +31,7 @@ pub struct Actor {
     buf: Vec<u8>,
     // terminal batching
     pending: Vec<u8>,
+    clear_home: ClearHomeFilter,
     pending_offset: u64,
     last_emit: Instant,
     // parsing / settle detection
@@ -58,6 +60,7 @@ impl Actor {
             events,
             buf: vec![0u8; 4096],
             pending: Vec::new(),
+            clear_home: ClearHomeFilter::default(),
             pending_offset: 0,
             last_emit: now,
             seen_gen: 0,
@@ -155,15 +158,18 @@ impl Actor {
     }
 
     fn ingest(&mut self, bytes: &[u8]) {
+        // Screen model/parsing get the raw bytes; the terminal display stream
+        // gets cursor-home after each clear (see ClearHomeFilter).
+        let display = self.clear_home.apply(bytes);
         let offset = {
             let mut s = self.shared.lock().unwrap();
             s.screen.feed(bytes);
-            s.history.push(bytes)
+            s.history.push(&display)
         };
         if self.pending.is_empty() {
             self.pending_offset = offset;
         }
-        self.pending.extend_from_slice(bytes);
+        self.pending.extend_from_slice(&display);
     }
 
     fn housekeeping(&mut self, force: bool) {

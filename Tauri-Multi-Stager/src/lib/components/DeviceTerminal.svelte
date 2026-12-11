@@ -50,21 +50,44 @@
     // ---- output -----------------------------------------------------------------
     let end = -1; // -1 until the history snapshot has been written
     const queue: [number, Uint8Array][] = [];
+    // Scroll pinning. Each unit redraw starts a fresh page (Rust appends
+    // cursor-home + clear-scrollback to ESC[2J), which would snap the view
+    // to the bottom every second. If the user has scrolled up — e.g. to read
+    // the top of the 28-line Status screen in a small panel — keep them on
+    // that line across redraws. Scrolling back to the bottom unpins.
+    let pinnedY: number | null = null;
+    let busy = 0; // writes in flight
+    const out = (bytes: Uint8Array) => {
+      // With no write in flight the viewport reflects only the user (our
+      // callbacks below restore the pin), so sample their position here.
+      if (busy === 0) {
+        const b = term.buffer.active;
+        pinnedY = b.viewportY < b.baseY ? b.viewportY : null;
+      }
+      busy++;
+      term.write(bytes, () => {
+        busy--;
+        if (pinnedY != null) term.scrollToLine(Math.min(pinnedY, term.buffer.active.baseY));
+      });
+    };
     const write = (offset: number, bytes: Uint8Array) => {
       const stop = offset + bytes.length;
       if (stop <= end) return; // already shown (was in the snapshot)
       if (offset < end) bytes = bytes.subarray(end - offset);
-      term.write(bytes);
+      out(bytes);
       end = stop;
     };
     const unsubscribe = subscribeTerminal(port, {
       data: (offset, bytes) => (end < 0 ? queue.push([offset, bytes]) : write(offset, bytes)),
-      cleared: () => term.reset(),
+      cleared: () => {
+        pinnedY = null;
+        term.reset();
+      },
     });
     api
       .getTerminalHistory(port)
       .then((h) => {
-        term.write(decodeBase64(h.data));
+        out(decodeBase64(h.data));
         end = h.end;
       })
       .catch(() => {

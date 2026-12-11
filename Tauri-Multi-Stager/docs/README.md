@@ -11,15 +11,16 @@ following the plan in `Project_docs/porting/`.
 | [04-frontend.md](04-frontend.md) | Svelte structure, state rules, VS Code design |
 | [05-simulator.md](05-simulator.md) | Built-in simulated units (`SIMn`) |
 | [06-parity-status.md](06-parity-status.md) | Feature parity checklist and open items |
+| [07-versioning-release.md](07-versioning-release.md) | Version number, CHANGELOG, `npm run release` → `Output/` |
 
 ## Develop
 
 ```bash
 npm install
 npm run tauri dev          # app with hot reload
-cd src-tauri && cargo test # 45 tests incl. end-to-end staging against the simulator
+cd src-tauri && cargo test # 47 tests incl. end-to-end staging against the simulator
 npm run check              # svelte-check / TypeScript
-npm run tauri build        # NSIS + MSI installers in src-tauri/target/release/bundle
+npm run release            # versioned build → Output/v<version>/ (see 07)
 ```
 
 No hardware? **Settings → Simulator**, then select the `SIM` ports in Setup.

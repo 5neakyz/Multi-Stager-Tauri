@@ -10,7 +10,8 @@ Tauri v2 (Rust) + Svelte 5, styled like VS Code. Port of the Python app in
 
 - **Run:** `npm install && npm run tauri dev`
 - **Test:** `cd src-tauri && cargo test`
-- **Build installer:** `npm run tauri build`
+- **Release build:** `npm run release` → `Output/v<version>/` (bump with
+  `npm run app-version -- patch|minor|major`, notes in [CHANGELOG.md](CHANGELOG.md))
 - **No hardware:** Settings → Simulator
 
 Implementation documentation: [docs/](docs/README.md).

@@ -94,6 +94,8 @@ export interface ScreenFields {
   gps: string | null;
   fwVersion: string | null;
   family: string | null;
+  /** Status screen `BT name`, e.g. SG14-221780. */
+  btName: string | null;
 }
 
 export interface Verdicts {
@@ -102,6 +104,8 @@ export interface Verdicts {
   serverConnection: Verdict | null;
   gprs: Verdict | null;
   gps: Verdict | null;
+  /** pass = last 6 digits match the IMEI's last 6. */
+  btName: Verdict | null;
 }
 
 export interface DeviceView {

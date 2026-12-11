@@ -1,6 +1,6 @@
 {
   "name": "tauri-multi-stager",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "",
   "type": "module",
   "scripts": {
@@ -10,7 +10,9 @@
     "prepare": "svelte-kit sync || echo ''",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "app-version": "node scripts/version.mjs",
+    "release": "node scripts/release.mjs"
   },
   "license": "MIT",
   "dependencies": {

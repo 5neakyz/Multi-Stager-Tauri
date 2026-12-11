@@ -61,8 +61,8 @@ type Phase = 'queued' | 'erasingConfig' | 'enteringDownload' | 'transferring'
 
 interface DeviceView {
   port: string; simulated: boolean; state: DeviceState; detail: string | null;
-  fields: { imei, iccid, serverIp, serverConnection, gprs, gps, fwVersion, family };
-  verdicts: { fwVersion, serverIp, serverConnection, gprs, gps };   // Verdict | null
+  fields: { imei, iccid, serverIp, serverConnection, gprs, gps, fwVersion, family, btName };
+  verdicts: { fwVersion, serverIp, serverConnection, gprs, gps, btName };   // Verdict | null
   pushedFirmware: string | null; pushedPersonality: string | null;
 }
 

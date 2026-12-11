@@ -64,9 +64,64 @@ impl TerminalHistory {
     }
 }
 
+/// Makes the unit's clear-screen start a fresh page in xterm.js.
+///
+/// The firmware starts each redraw with `ESC [2J` (erase display) but never
+/// homes the cursor (old ANSI.SYS-style terminals did that implicitly). In
+/// xterm.js the erase leaves the cursor on the bottom row, so every redraw
+/// scrolled the previous one into scrollback: on the 1 s Status screen the
+/// scrollback grew forever and the scrollbar shrank.
+///
+/// After each `ESC [2J` we add `ESC [H` (cursor home) and `ESC [3J` (erase
+/// scrollback). A screen taller than the panel (the Status screen is 28
+/// lines) still overflows, but only by its own height: the scrollable area
+/// is exactly one screen and stays constant across redraws. Earlier screens
+/// are not kept — on the unit they were cleared too.
+///
+/// Streaming-safe: the sequence may be split across serial reads. Only the
+/// display stream (history + `terminal://data`) is filtered; parsing still
+/// sees the raw bytes.
+#[derive(Debug, Default)]
+pub struct ClearHomeFilter {
+    matched: usize,
+}
+
+impl ClearHomeFilter {
+    const SEQ: &'static [u8] = b"\x1b[2J";
+    const HOME: &'static [u8] = b"\x1b[H\x1b[3J";
+
+    pub fn apply(&mut self, input: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(input.len() + 8);
+        for &b in input {
+            out.push(b);
+            if b == Self::SEQ[self.matched] {
+                self.matched += 1;
+                if self.matched == Self::SEQ.len() {
+                    out.extend_from_slice(Self::HOME);
+                    self.matched = 0;
+                }
+            } else {
+                self.matched = usize::from(b == Self::SEQ[0]);
+            }
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_screen_gets_cursor_home() {
+        let mut f = ClearHomeFilter::default();
+        assert_eq!(f.apply(b"a\x1b[2J\rX"), b"a\x1b[2J\x1b[H\x1b[3J\rX");
+        // split across reads
+        assert_eq!(f.apply(b"\x1b["), b"\x1b[");
+        assert_eq!(f.apply(b"2J!"), b"2J\x1b[H\x1b[3J!");
+        // other sequences untouched; ESC ESC [2J still matches
+        assert_eq!(f.apply(b"\x1b[2K\x1b\x1b[2J"), b"\x1b[2K\x1b\x1b[2J\x1b[H\x1b[3J");
+    }
 
     #[test]
     fn offsets_are_monotonic_and_capped() {

@@ -42,6 +42,20 @@
     });
     if (ok) api.cancelRun(device.port);
   }
+
+  // Which field was just copied (shows a tick for a moment). View-only state.
+  let copied = $state<string | null>(null);
+  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+  async function copy(key: string, value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      copied = key;
+      clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => (copied = null), 1200);
+    } catch {
+      /* clipboard unavailable: nothing to do */
+    }
+  }
 </script>
 
 {#snippet chip(label: string, value: string | null, verdict: Verdict | null, title = '')}
@@ -49,6 +63,24 @@
     <span class="k">{label}</span>
     <span class="val mono">{value ?? '—'}</span>
     {#if vi(verdict)}<i class="codicon {vi(verdict)}"></i>{/if}
+  </span>
+{/snippet}
+
+{#snippet copyChip(label: string, value: string | null)}
+  <span class="chip" title={label}>
+    <span class="k">{label}</span>
+    <span class="val mono selectable">{value ?? '—'}</span>
+    {#if value}
+      <button
+        class="icon-btn copy"
+        class:done={copied === label}
+        title="Copy {label}"
+        aria-label="Copy {label}"
+        onclick={() => copy(label, value)}
+      >
+        <i class="codicon {copied === label ? 'codicon-check' : 'codicon-copy'}"></i>
+      </button>
+    {/if}
   </span>
 {/snippet}
 
@@ -98,12 +130,21 @@
     {#if device.state === 'error' || device.state === 'unresponsive'}
       <span class="v-fail detail selectable"><i class="codicon codicon-warning"></i> {device.detail}</span>
     {:else}
-      {@render chip('IMEI', f.imei, null)}
+      {@render copyChip('IMEI', f.imei)}
+      {@render copyChip('ICCID', f.iccid)}
       {@render chip('FW', f.fwVersion, v.fwVersion, 'Firmware version (checked against the firmware file name)')}
       {@render chip('SRVR', f.serverIp, v.serverIp, 'Server IP (checked against the personality HostIP)')}
       {@render chip('', f.serverConnection, v.serverConnection, 'Server connection')}
       {@render chip('GPRS', f.gprs, v.gprs)}
       {@render chip('GPS', f.gps, v.gps, 'GPS fix')}
+      {@render chip(
+        'BT name',
+        f.btName,
+        v.btName,
+        v.btName === 'pass'
+          ? 'Bluetooth name — matches the last 6 digits of the IMEI'
+          : 'Bluetooth name — does not match the last 6 digits of the IMEI (Maintenance → Reset Bluetooth Name)',
+      )}
     {/if}
     {#if rd && active && rd.total}
       <span class="spacer"></span>
@@ -190,6 +231,18 @@
   }
   .chip .codicon {
     font-size: 13px !important;
+  }
+  .copy {
+    width: 18px;
+    height: 18px;
+    margin-left: -2px;
+    color: var(--fg-muted);
+  }
+  .copy:hover {
+    color: var(--fg-strong);
+  }
+  .copy.done {
+    color: var(--pass-fg);
   }
   .detail {
     display: inline-flex;

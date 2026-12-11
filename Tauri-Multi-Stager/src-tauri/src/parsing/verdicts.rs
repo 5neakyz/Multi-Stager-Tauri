@@ -7,6 +7,7 @@
 //! | Server connection | Connected | anything else | – |
 //! | GPRS | Connected | – | Trying → warn, else neutral |
 //! | GPS fix | TRUE | FALSE | – |
+//! | BT name (needs IMEI) | last 6 digits == IMEI's last 6 | otherwise | – |
 
 use serde::Serialize;
 
@@ -29,6 +30,7 @@ pub struct Verdicts {
     pub server_connection: Option<Verdict>,
     pub gprs: Option<Verdict>,
     pub gps: Option<Verdict>,
+    pub bt_name: Option<Verdict>,
 }
 
 /// What we expect, derived from the current step list.
@@ -41,6 +43,12 @@ pub struct Expectations {
     /// Personality step enabled → expected server IPs from the file.
     pub check_server_ip: bool,
     pub server_ips: Vec<String>,
+}
+
+/// Last `n` ASCII digits of `s`, or `None` if it has fewer.
+fn last_digits(s: &str, n: usize) -> Option<String> {
+    let d: Vec<char> = s.chars().filter(char::is_ascii_digit).collect();
+    (d.len() >= n).then(|| d[d.len() - n..].iter().collect())
 }
 
 pub fn evaluate(f: &ScreenFields, exp: &Expectations) -> Verdicts {
@@ -85,6 +93,13 @@ pub fn evaluate(f: &ScreenFields, exp: &Expectations) -> Verdicts {
                 Verdict::Fail
             }
         }),
+        bt_name: match (&f.bt_name, &f.imei) {
+            (Some(bt), Some(imei)) => Some(match (last_digits(bt, 6), last_digits(imei, 6)) {
+                (Some(a), Some(b)) if a == b => Verdict::Pass,
+                _ => Verdict::Fail,
+            }),
+            _ => None,
+        },
     }
 }
 
@@ -101,6 +116,23 @@ mod tests {
             gps: Some("TRUE".into()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn bt_name_matches_imei_tail() {
+        let mut f = ScreenFields {
+            imei: Some("867624064221780".into()),
+            bt_name: Some("SG14-221780".into()),
+            ..Default::default()
+        };
+        let exp = Expectations::default();
+        assert_eq!(evaluate(&f, &exp).bt_name, Some(Verdict::Pass));
+        f.bt_name = Some("SG14-221781".into());
+        assert_eq!(evaluate(&f, &exp).bt_name, Some(Verdict::Fail));
+        f.bt_name = Some("SG14".into());
+        assert_eq!(evaluate(&f, &exp).bt_name, Some(Verdict::Fail));
+        f.imei = None;
+        assert_eq!(evaluate(&f, &exp).bt_name, None);
     }
 
     #[test]

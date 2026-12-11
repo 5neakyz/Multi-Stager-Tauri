@@ -8,6 +8,8 @@
 //! * `fw_version` falls back to the Status screen `Ver : x.y.z` line when no
 //!   `FW Version` line is present.
 //! * `family` (SG14 / MTU4 / ML30…) is read from the `<family> Time` banner.
+//! * `bt_name` (`BT name : SG14-221780`, Status screen) is new — Python
+//!   ignored it. Its digits are checked against the IMEI in `verdicts`.
 
 use std::sync::LazyLock;
 
@@ -25,6 +27,7 @@ pub struct ScreenFields {
     pub gps: Option<String>,
     pub fw_version: Option<String>,
     pub family: Option<String>,
+    pub bt_name: Option<String>,
 }
 
 macro_rules! re {
@@ -53,6 +56,7 @@ re!(
     r"(?im)^[ \t]*Ver\s*[:：]\s*([0-9]+(?:\.[0-9]+)+)"
 );
 re!(FAMILY, r"(?m)^[ \t]*([A-Z]{2,4}[0-9]{1,3})\s+Time\b");
+re!(BT_NAME, r"(?i)\bBT\s+name\s*[:：]\s*(\S+)");
 re!(WS, r"\s+");
 
 fn norm(s: &str) -> String {
@@ -75,6 +79,7 @@ pub fn parse(text: &str) -> ScreenFields {
         gps: GPS.captures(text).map(|c| c[1].to_uppercase()),
         fw_version: cap1(&FW_VERSION).or_else(|| cap1(&STATUS_VER)),
         family: cap1(&FAMILY),
+        bt_name: cap1(&BT_NAME),
     }
 }
 
@@ -115,6 +120,7 @@ impl ScreenFields {
         m!(gps);
         m!(fw_version);
         m!(family);
+        m!(bt_name);
         changed
     }
 }
@@ -132,7 +138,8 @@ Sig Q\t\t:18 = 58 Percent \n\nGPRS\t\t:Connected  \n\n\
 IP\t\t:10.24.10.18\n\nIMSI\t\t:204047180211499\n\n\
 ICCID\t\t:89314404001316738334\n\n\
 SRVR\t\t:172.17.168.157\t\tConnected\t5432\n\n\
-GPSFix\t\t:TRUE FC 5  \tCh1 'Camera'\t:Low      (DPD)\n\n";
+GPSFix\t\t:TRUE FC 5  \tCh1 'Camera'\t:Low      (DPD)\n\n\
+GPS AvCNO\t:24.44\t\tBT name\t\t:SG14-221780\n\n";
 
     #[test]
     fn parses_real_status_screen() {
@@ -145,6 +152,7 @@ GPSFix\t\t:TRUE FC 5  \tCh1 'Camera'\t:Low      (DPD)\n\n";
         assert_eq!(f.gps.as_deref(), Some("TRUE"));
         assert_eq!(f.fw_version.as_deref(), Some("24.1.1.1"));
         assert_eq!(f.family.as_deref(), Some("SG14"));
+        assert_eq!(f.bt_name.as_deref(), Some("SG14-221780"));
     }
 
     #[test]

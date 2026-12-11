@@ -45,7 +45,8 @@ staging/        plan · runner · progress
 ## device/
 
 - **`actor.rs`** — the loop: one pending command → read ≤20 ms → ingest →
-  housekeeping. Ingest appends to `history` (raw) and `screen` (parse copy).
+  housekeeping. Ingest appends to `history` (display copy, see below) and
+  `screen` (raw parse copy).
   Housekeeping: emit batched terminal bytes (≤30 ms), re-parse fields (≤100 ms,
   merge into last-known `fields`, emit `state://devices` only on change), and
   detect a **settled** screen (unchanged 250 ms) for the tracker.
@@ -59,6 +60,12 @@ staging/        plan · runner · progress
   "current screen" (Python parity); split `ESC [2` | `J` sequences are handled
   (fixes D-6); `\r`→`\n`; capped at 64 KiB. The raw stream is never rewritten.
 - **`history.rs`** — 512 KiB ring with absolute offsets (see architecture doc).
+  Also `ClearHomeFilter`: the unit clears with `ESC [2J` but never homes the
+  cursor, so in xterm.js each redraw scrolled the last one into scrollback
+  (the 1 s Status screen grew the scroll area forever). After every `ESC [2J`
+  the display stream gets `ESC [H ESC [3J` (home + erase scrollback): each
+  clear starts a fresh page, and the scrollable area is at most one screen.
+  Split-safe across reads; the screen parser still sees raw bytes.
 - **`manager.rs`** — port → actor + shared state. Ports that fail to open stay
   as `Error` entries with the reason (D-4), retried on the next Connect.
 - **`mod.rs`** — `DeviceState` (`probing / ready / unresponsive / staging /
@@ -67,14 +74,16 @@ staging/        plan · runner · progress
 
 ## parsing/
 
-- `fields.rs` — IMEI, ICCID, SRVR IP + state, GPRS, GPS, FW version, family.
+- `fields.rs` — IMEI, ICCID, SRVR IP + state, GPRS, GPS, FW version, family,
+  BT name (Status screen `BT name : SG14-221780`).
 - `firmware.rs` — expected version from the firmware **file name**. The Python
   look-around regex is replaced by the plain pattern; the tests document why
   that is equivalent.
 - `personality.rs` — `HostIP`/`DVRHostIP` IPv4s (dedup, order kept) and
   `PersonalityVer`.
 - `verdicts.rs` — pass/fail/warn/neutral per field. FW and server-IP checks only
-  apply when that step is **enabled** (Python parity).
+  apply when that step is **enabled** (Python parity). BT name: pass when its
+  last 6 digits equal the IMEI's last 6, fail otherwise (needs an IMEI).
 
 ## staging/ + run.rs
 
@@ -117,6 +126,7 @@ expected firmware version, or personality server IPs + `PersonalityVer` (N-8).
 | Run gating | all devices must be green | runs on the Ready subset, lists skipped | S-4 / N-2 |
 | Abort | none | whole run or one device | S-6 / N-1 |
 | GPS regex | required `GPS Fix` (space) | also matches `GPSFix` (status screen) | doc 02 §9 "verify" |
+| BT name | not read | parsed + checked against the IMEI | new: wrong BT name → Maintenance → Reset Bluetooth Name |
 | FW version | `FW Version` only | falls back to status `Ver :` | card shows FW from Status screen too |
 | Alive check | stale "Main Menu" could pass | screen cleared before each ESC | correctness |
 | Input during run | sent to all devices | not sent to staging devices | Esc cancels ML30 install |

@@ -1,6 +1,7 @@
 <script lang="ts">
   // In-app help (U-9) — replaces help_menu.py / doc.html / the root README notes.
   import { app } from '$lib/state/app.svelte';
+  import { changelog, inline } from '$lib/changelog';
 </script>
 
 <div class="view-title"><span>Help</span></div>
@@ -58,6 +59,7 @@
       <tr><td>Server</td><td><span class="v-pass">Connected</span> / <span class="v-fail">anything else</span></td></tr>
       <tr><td>GPRS</td><td><span class="v-pass">Connected</span> / <span class="v-warn">Trying</span> / <span class="v-neutral">other</span></td></tr>
       <tr><td>GPS</td><td><span class="v-pass">TRUE</span> / <span class="v-fail">FALSE</span></td></tr>
+      <tr><td>BT name</td><td><span class="v-pass">last 6 digits match the IMEI's last 6</span> / <span class="v-fail">mismatch</span> — fix with Maintenance → Reset Bluetooth Name</td></tr>
     </tbody>
   </table>
   <p class="muted">
@@ -79,6 +81,25 @@
     <li>Everything (steps, files, order, theme, selected ports) is remembered between sessions.</li>
     <li>No hardware? Settings → Simulator adds <code>SIM</code> ports.</li>
   </ul>
+
+  <h2 id="changelog">Changelog</h2>
+  {#each changelog as rel (rel.version)}
+    <h3>
+      {rel.version === 'Unreleased' ? 'Unreleased' : `v${rel.version}`}
+      {#if rel.version === app.version}<span class="badge">current</span>{/if}
+      {#if rel.date}<span class="muted date">{rel.date}</span>{/if}
+    </h3>
+    {#each rel.groups as g (g.title)}
+      {#if g.title}<h4>{g.title}</h4>{/if}
+      <ul>
+        {#each g.items as item, i (i)}
+          <li>
+            {#each inline(item) as run, j (j)}{#if run.code}<code>{run.text}</code>{:else}{run.text}{/if}{/each}
+          </li>
+        {/each}
+      </ul>
+    {/each}
+  {/each}
 </article>
 
 <style>
@@ -102,6 +123,26 @@
     margin-top: 24px;
     padding-bottom: 4px;
     border-bottom: 1px solid var(--border);
+  }
+  h3 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--fg-strong);
+    margin: 18px 0 4px;
+  }
+  h4 {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg-muted);
+    text-transform: uppercase;
+    margin: 8px 0 0;
+  }
+  .date {
+    font-weight: normal;
+    font-size: 12px;
   }
   code {
     background: var(--bg-input);

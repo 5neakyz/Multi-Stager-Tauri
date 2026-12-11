@@ -1,31 +1,16 @@
 <script lang="ts">
-  // VS Code Activity Bar: icon per view, active indicator on the left edge,
-  // badges for counts. Selecting a view is a Rust settings change.
+  // VS Code Activity Bar: icon per view, active indicator on the left edge.
+  // Selecting a view is a Rust settings change.
   import { api } from '$lib/api';
   import { app } from '$lib/state/app.svelte';
 
-  type Item = { id: string; icon: string; title: string; badge?: () => number | string | null };
+  type Item = { id: string; icon: string; title: string };
 
   const top: Item[] = [
-    {
-      id: 'devices',
-      icon: 'codicon-terminal',
-      title: 'Devices',
-      badge: () => app.devices.length || null,
-    },
-    {
-      id: 'setup',
-      icon: 'codicon-plug',
-      title: 'Setup — ports & staging steps',
-      badge: () => app.steps.filter((s) => s.enabled).length || null,
-    },
+    { id: 'devices', icon: 'codicon-terminal', title: 'Devices' },
+    { id: 'setup', icon: 'codicon-plug', title: 'Setup — ports & staging steps' },
     { id: 'maintenance', icon: 'codicon-tools', title: 'Maintenance' },
-    {
-      id: 'tracker',
-      icon: 'codicon-table',
-      title: 'Tracker',
-      badge: () => app.tracker.length || null,
-    },
+    { id: 'tracker', icon: 'codicon-table', title: 'Tracker' },
     { id: 'logs', icon: 'codicon-output', title: 'Logs' },
   ];
   const bottom: Item[] = [
@@ -41,7 +26,6 @@
 </script>
 
 {#snippet item(it: Item)}
-  {@const b = it.badge?.()}
   <button
     class="item"
     class:active={active === it.id}
@@ -50,7 +34,6 @@
     onclick={() => select(it.id)}
   >
     <i class="codicon {it.icon}"></i>
-    {#if b}<span class="badge">{b}</span>{/if}
   </button>
 {/snippet}
 
@@ -104,18 +87,5 @@
   .item:focus-visible {
     outline: 1px solid var(--focus);
     outline-offset: -1px;
-  }
-  .item .badge {
-    position: absolute;
-    right: 5px;
-    bottom: 7px;
-    min-width: 16px;
-    height: 16px;
-    padding: 0 4px;
-    justify-content: center;
-    font-size: 9px;
-    font-weight: 600;
-    background: var(--accent);
-    color: #fff;
   }
 </style>

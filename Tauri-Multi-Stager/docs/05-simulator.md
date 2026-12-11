@@ -13,7 +13,8 @@ same `Transport` trait as a real COM port. Enable it in **Settings → Simulator
 
 What it emulates:
 
-- **Main menu** on ESC; `3` View Config, `4` Status screen (redraw every 1 s),
+- **Main menu** on ESC; `3` View Config, `4` Status screen (redraw every 1 s; same 28-line layout as a real MTU4
+  capture, incl. `BT name : <family>-<last 6 of IMEI>`),
   `6` Download, `f` Production Test Screen (every 2 s), `g` System Info,
   `9` Advanced menu (`h y` erase config, `i y`, `j y`, `k a`, `k b`, `l` reset,
   `v y` factory reset, `d w b ^A`).
