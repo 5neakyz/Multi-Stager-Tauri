@@ -53,8 +53,8 @@ npm run release
 | `Multi-Stager_<v>_portable.exe` | bare exe, no install (needs WebView2 — built into Windows 10/11) |
 | `CHANGELOG.md`, `SHA256SUMS.txt` | notes and checksums |
 
-`Output/` is git-ignored (binaries don't belong in the repo). Suggested git
-step after a release: commit, then `git tag v<version>`.
+`Output/` is committed to git, so every released build is kept in the repo.
+Suggested git step after a release: commit, then `git tag v<version>`.
 
 ## App icon
 
