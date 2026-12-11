@@ -1,0 +1,1 @@
+update icon, blurry does not look clean, ideally needs upscaling, and originally drawn by hand to a small resolution
