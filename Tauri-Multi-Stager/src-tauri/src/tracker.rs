@@ -1,0 +1,426 @@
+//! Tracker CSV (doc 02 §11) — one row per IMEI, upgraded as the unit connects.
+//!
+//! Header and formats are byte-compatible with the Python app (open question 2:
+//! other tools may read the file). Upsert rules, ported from
+//! `Beryllium._record_tracker_state`:
+//!
+//! 1. No row for this IMEI → append.
+//! 2. Row exists → overwrite it only if any of: Server Connection or GPRS went
+//!    from not-`Connected` to `Connected`; GPS went from not-`TRUE` to `TRUE`;
+//!    ICCID changed; Firmware or Personality file name changed.
+//! 3. Duplicate rows for the same IMEI are collapsed to the latest.
+//!
+//! Fix S-5: the Firmware/Personality columns come from what was pushed to
+//! *that device* in a successful run (passed in by the caller), not a global set.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::Serialize;
+
+use crate::parsing::fields::ScreenFields;
+
+pub const HEADER: [&str; 9] = [
+    "Date Time",
+    "IMEI",
+    "ICCID",
+    "Firmware",
+    "Personality",
+    "Server IP",
+    "Server Connection",
+    "GPRS",
+    "GPS",
+];
+
+pub const NA: &str = "N/A";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackerRow {
+    pub date_time: String,
+    pub imei: String,
+    pub iccid: String,
+    pub firmware: String,
+    pub personality: String,
+    pub server_ip: String,
+    pub server_connection: String,
+    pub gprs: String,
+    pub gps: String,
+}
+
+impl TrackerRow {
+    fn from_record(r: &[String]) -> Self {
+        let g = |i: usize| r.get(i).cloned().unwrap_or_default();
+        Self {
+            date_time: g(0),
+            imei: g(1),
+            iccid: g(2),
+            firmware: g(3),
+            personality: g(4),
+            server_ip: g(5),
+            server_connection: g(6),
+            gprs: g(7),
+            gps: g(8),
+        }
+    }
+}
+
+/// Build a CSV record (without timestamp decisions) from parsed screen fields.
+/// Returns `None` when the screen has no IMEI.
+pub fn record_for(
+    fields: &ScreenFields,
+    firmware: Option<&str>,
+    personality: Option<&str>,
+    date_time: String,
+) -> Option<Vec<String>> {
+    let imei = fields.imei.clone()?;
+    let v = |o: &Option<String>| o.clone().unwrap_or_else(|| NA.to_string());
+    Some(vec![
+        date_time,
+        imei,
+        v(&fields.iccid),
+        firmware.unwrap_or(NA).to_string(),
+        personality.unwrap_or(NA).to_string(),
+        v(&fields.server_ip),
+        v(&fields.server_connection),
+        v(&fields.gprs),
+        v(&fields.gps),
+    ])
+}
+
+/// Apply the upsert rules to `rows` (data rows only, no header).
+/// Returns true if the file needs rewriting.
+pub fn upsert(rows: &mut Vec<Vec<String>>, row: Vec<String>) -> bool {
+    let imei = &row[1];
+    let matching: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.len() > 1 && &r[1] == imei)
+        .map(|(i, _)| i)
+        .collect();
+
+    let Some(&current) = matching.last() else {
+        rows.push(row);
+        return true;
+    };
+
+    let prev = &rows[current];
+    let col = |r: &Vec<String>, c: usize| r.get(c).map(|s| s.trim().to_string());
+    let became_connected = [6usize, 7].iter().any(|&c| {
+        prev.len() > c
+            && col(prev, c).unwrap().to_lowercase() != "connected"
+            && row[c].trim().to_lowercase() == "connected"
+    });
+    let became_true = prev.len() > 8
+        && col(prev, 8).unwrap().to_uppercase() != "TRUE"
+        && row[8].trim().to_uppercase() == "TRUE";
+    let sim_changed = prev.len() > 2 && prev[2] != row[2];
+    let files_changed = prev.len() > 4 && prev[3..5] != row[3..5];
+
+    let mut write = false;
+    if became_connected || became_true || sim_changed || files_changed {
+        rows[current] = row;
+        write = true;
+    }
+    if matching.len() > 1 {
+        let drop: Vec<usize> = matching[..matching.len() - 1].to_vec();
+        let mut i = 0;
+        rows.retain(|_| {
+            let keep = !drop.contains(&i);
+            i += 1;
+            keep
+        });
+        write = true;
+    }
+    write
+}
+
+/// The CSV file. All access is serialised through one mutex.
+pub struct Tracker {
+    path: Mutex<PathBuf>,
+}
+
+impl Tracker {
+    pub fn new(path: PathBuf) -> Self {
+        let t = Self {
+            path: Mutex::new(path),
+        };
+        let _ = t.ensure();
+        t
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.path.lock().unwrap().clone()
+    }
+
+    pub fn set_path(&self, path: PathBuf) -> Result<(), String> {
+        *self.path.lock().unwrap() = path;
+        self.ensure()
+    }
+
+    fn ensure_at(path: &Path) -> Result<(), String> {
+        let ok = fs::metadata(path).map(|m| m.len() > 0).unwrap_or(false);
+        if ok {
+            return Ok(());
+        }
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        write_records(path, &[])
+    }
+
+    pub fn ensure(&self) -> Result<(), String> {
+        let path = self.path.lock().unwrap();
+        Self::ensure_at(&path)
+    }
+
+    /// Upsert one record. Returns true if the file changed.
+    pub fn record(&self, row: Vec<String>) -> Result<bool, String> {
+        let path = self.path.lock().unwrap();
+        Self::ensure_at(&path)?;
+        let mut rows = read_records(&path)?;
+        let changed = upsert(&mut rows, row);
+        if changed {
+            write_records(&path, &rows)?;
+        }
+        Ok(changed)
+    }
+
+    pub fn rows(&self) -> Vec<TrackerRow> {
+        let path = self.path.lock().unwrap();
+        read_records(&path)
+            .unwrap_or_default()
+            .iter()
+            .map(|r| TrackerRow::from_record(r))
+            .collect()
+    }
+
+    pub fn clear(&self) -> Result<(), String> {
+        let path = self.path.lock().unwrap();
+        write_records(&path, &[])
+    }
+
+    pub fn export(&self, dest: &Path) -> Result<(), String> {
+        let path = self.path.lock().unwrap();
+        fs::copy(&*path, dest)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Data rows (header skipped).
+fn read_records(path: &Path) -> Result<Vec<Vec<String>>, String> {
+    let mut rdr = csv::ReaderBuilder::new()
+        .has_headers(false)
+        .flexible(true)
+        .from_path(path)
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for (i, rec) in rdr.records().enumerate() {
+        let rec = rec.map_err(|e| e.to_string())?;
+        if i == 0 {
+            continue; // header
+        }
+        out.push(rec.iter().map(|s| s.to_string()).collect());
+    }
+    Ok(out)
+}
+
+/// Header + rows, CRLF line endings like Python's `csv.writer`.
+fn write_records(path: &Path, rows: &[Vec<String>]) -> Result<(), String> {
+    let mut w = csv::WriterBuilder::new()
+        .flexible(true)
+        .terminator(csv::Terminator::CRLF)
+        .from_path(path)
+        .map_err(|e| e.to_string())?;
+    w.write_record(HEADER).map_err(|e| e.to_string())?;
+    for r in rows {
+        w.write_record(r).map_err(|e| e.to_string())?;
+    }
+    w.flush().map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    //! Ports of `Multi-ML-1.0/tests/test_tracker_log.py`.
+    use super::*;
+    use crate::parsing::fields;
+
+    fn screen(iccid: &str, conn: &str, gprs: &str, gps: &str, ip: &str) -> String {
+        format!(
+            "Production Test Screen\nIMEI: 123456789012345\nICCID: {iccid}\n\
+SRVR: {ip} {conn}\nGPRS: {gprs}\nGPS Fix: {gps}\n"
+        )
+    }
+
+    fn row(text: &str, firm: &str, pers: &str) -> Vec<String> {
+        record_for(
+            &fields::parse(text),
+            Some(firm),
+            Some(pers),
+            "2026-12-11 10:00:00".into(),
+        )
+        .unwrap()
+    }
+
+    fn tracker() -> (tempfile::TempDir, Tracker) {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Tracker::new(dir.path().join("tracker.csv"));
+        (dir, t)
+    }
+
+    fn raw(t: &Tracker) -> Vec<Vec<String>> {
+        let mut v = vec![HEADER.iter().map(|s| s.to_string()).collect()];
+        v.extend(read_records(&t.path()).unwrap());
+        v
+    }
+
+    #[test]
+    fn same_imei_is_not_added_again_for_nonqualifying_changes() {
+        let (_d, t) = tracker();
+        t.record(row(
+            &screen(
+                "123456789012345678",
+                "Not Connected",
+                "Trying",
+                "FALSE",
+                "192.0.2.1",
+            ),
+            "firmware-v1.bin",
+            "personality-v1.cfg",
+        ))
+        .unwrap();
+        let original = raw(&t);
+        t.record(row(
+            &screen(
+                "123456789012345678",
+                "Not Connected",
+                "Disabled",
+                "FALSE",
+                "192.0.2.2",
+            ),
+            "firmware-v1.bin",
+            "personality-v1.cfg",
+        ))
+        .unwrap();
+        assert_eq!(raw(&t), original);
+        assert_eq!(original.len(), 2);
+    }
+
+    #[test]
+    fn success_transition_updates_the_existing_imei_row() {
+        let (_d, t) = tracker();
+        t.record(row(
+            &screen(
+                "123456789012345678",
+                "Not Connected",
+                "Trying",
+                "FALSE",
+                "192.0.2.1",
+            ),
+            "f",
+            "p",
+        ))
+        .unwrap();
+        t.record(row(
+            &screen(
+                "123456789012345678",
+                "Connected",
+                "Connected",
+                "TRUE",
+                "192.0.2.1",
+            ),
+            "f",
+            "p",
+        ))
+        .unwrap();
+        let rows = raw(&t);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1][6..9], ["Connected", "Connected", "TRUE"]);
+    }
+
+    #[test]
+    fn sim_change_updates_the_existing_imei_row() {
+        let (_d, t) = tracker();
+        t.record(row(
+            &screen(
+                "123456789012345678",
+                "Not Connected",
+                "Trying",
+                "FALSE",
+                "192.0.2.1",
+            ),
+            "f",
+            "p",
+        ))
+        .unwrap();
+        t.record(row(
+            &screen(
+                "123456789012345679",
+                "Not Connected",
+                "Trying",
+                "FALSE",
+                "192.0.2.1",
+            ),
+            "f",
+            "p",
+        ))
+        .unwrap();
+        let rows = raw(&t);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1][2], "123456789012345679");
+    }
+
+    #[test]
+    fn file_change_updates_the_existing_imei_row() {
+        let (_d, t) = tracker();
+        let s = screen(
+            "123456789012345678",
+            "Not Connected",
+            "Trying",
+            "FALSE",
+            "192.0.2.1",
+        );
+        t.record(row(&s, "firmware-v1.bin", "p")).unwrap();
+        t.record(row(&s, "firmware-v2.bin", "p")).unwrap();
+        let rows = raw(&t);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1][3], "firmware-v2.bin");
+    }
+
+    #[test]
+    fn duplicate_rows_collapse_to_latest() {
+        let mut rows = vec![
+            vec!["t1".into(), "111".into(), "a".into()],
+            vec!["t2".into(), "222".into(), "b".into()],
+            vec!["t3".into(), "111".into(), "c".into()],
+        ];
+        let new = vec!["t4", "111", "c", "N/A", "N/A", "N/A", "N/A", "N/A", "N/A"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert!(upsert(&mut rows, new));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][1], "222");
+        assert_eq!(
+            rows[1][0], "t3",
+            "latest kept, not overwritten (no qualifying change)"
+        );
+    }
+
+    #[test]
+    fn header_is_byte_compatible() {
+        let (_d, t) = tracker();
+        let text = fs::read_to_string(t.path()).unwrap();
+        assert_eq!(
+            text,
+            "Date Time,IMEI,ICCID,Firmware,Personality,Server IP,Server Connection,GPRS,GPS\r\n"
+        );
+    }
+
+    #[test]
+    fn screens_without_imei_are_ignored() {
+        assert!(record_for(&fields::parse("Main Menu"), None, None, "x".into()).is_none());
+    }
+}

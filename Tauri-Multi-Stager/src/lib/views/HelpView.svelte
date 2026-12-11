@@ -1,0 +1,122 @@
+<script lang="ts">
+  // In-app help (U-9) — replaces help_menu.py / doc.html / the root README notes.
+  import { app } from '$lib/state/app.svelte';
+</script>
+
+<div class="view-title"><span>Help</span></div>
+
+<article class="body selectable">
+  <h1>Multi-Stager <span class="muted">v{app.version}</span></h1>
+  <p>Stage several ML telematics units at once over serial (115200 8N1, XMODEM-1K).</p>
+
+  <h2>Workflow</h2>
+  <ol>
+    <li><b>Setup → COM Ports</b>: tick the ports the units are on, then <b>Connect</b>.</li>
+    <li>
+      A unit turns <span class="v-pass">green (Ready)</span> only when it draws its main menu. A
+      unit that is powered but erratic — e.g. a power supply that can't deliver enough current —
+      shows <span class="v-fail">red (Unresponsive)</span>.
+    </li>
+    <li>
+      <b>Setup → Staging steps</b>: tick the steps you need, choose a file for each (Browse…), and
+      drag them into the order you want. Add custom files with <b>+</b>.
+    </li>
+    <li>
+      <b>Devices → Run</b>. Every ready unit is staged in parallel; units that aren't ready are
+      skipped (you are asked first). <b>Abort</b> stops the whole run, or use the stop button on a
+      single device.
+    </li>
+    <li>
+      After the run the <b>Production Test Screen</b> (<code>ESC f</code>) is opened on every unit and
+      its IMEI, ICCID, server and GPS state are recorded in the <b>Tracker</b>.
+    </li>
+  </ol>
+
+  <h2>What a run does per unit</h2>
+  <ul>
+    <li>
+      Before the first Firmware or Personality step, config is erased once (<code>ESC 9 h y</code>)
+      — firmware and an old config can be incompatible and lock the unit up. Certificate/BLE-only
+      runs don't erase. (Setup has a switch for this.)
+    </li>
+    <li>
+      Each file: alive check → <code>ESC 6</code> (Download) → XMODEM-1K → wait for the unit to
+      install (<code>Hello</code> / <code>Debug on PORTA</code>; ML30 3.17 units are confirmed with
+      <code>Ctrl X</code> automatically) → wait until the unit answers again.
+    </li>
+    <li>
+      Progress is exact (bytes acknowledged). Expect a pause near the end of each firmware step while
+      the unit writes flash (10–20 s).
+    </li>
+  </ul>
+
+  <h2>Colours on device cards</h2>
+  <table class="grid narrow">
+    <tbody>
+      <tr><td>FW</td><td>green if it equals the version in the firmware <i>file name</i> (only when the Firmware step is enabled)</td></tr>
+      <tr><td>SRVR IP</td><td>green if it is a <code>HostIP</code>/<code>DVRHostIP</code> of the selected personality (only when the Personality step is enabled)</td></tr>
+      <tr><td>Server</td><td><span class="v-pass">Connected</span> / <span class="v-fail">anything else</span></td></tr>
+      <tr><td>GPRS</td><td><span class="v-pass">Connected</span> / <span class="v-warn">Trying</span> / <span class="v-neutral">other</span></td></tr>
+      <tr><td>GPS</td><td><span class="v-pass">TRUE</span> / <span class="v-fail">FALSE</span></td></tr>
+    </tbody>
+  </table>
+  <p class="muted">
+    The terminals are live. The Status screen (<code>ESC 4</code>) refreshes about once a second;
+    other screens are snapshots — press the button again to refresh.
+  </p>
+
+  <h2>Keyboard</h2>
+  <ul>
+    <li>Click a terminal and type. By default keys go to <b>every</b> device (Broadcast, status bar).</li>
+    <li>Esc → main menu, Enter, Tab, Backspace, Delete, Ctrl+A…Z are passed through. Arrow keys are not sent.</li>
+    <li>Select text and press Ctrl+C to copy; Ctrl+V pastes into the device.</li>
+    <li>Devices that are staging ignore typed input (Esc would cancel an ML30 install).</li>
+  </ul>
+
+  <h2>Tips</h2>
+  <ul>
+    <li><i>Port in use by another application</i>: close Tera Term / PuTTY on that port.</li>
+    <li>Everything (steps, files, order, theme, selected ports) is remembered between sessions.</li>
+    <li>No hardware? Settings → Simulator adds <code>SIM</code> ports.</li>
+  </ul>
+</article>
+
+<style>
+  .body {
+    flex: 1;
+    overflow: auto;
+    padding: 0 28px 40px;
+    border-top: 1px solid var(--border);
+    max-width: 900px;
+    line-height: 1.6;
+  }
+  h1 {
+    font-size: 24px;
+    font-weight: 600;
+    color: var(--fg-strong);
+  }
+  h2 {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--fg-strong);
+    margin-top: 24px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--border);
+  }
+  code {
+    background: var(--bg-input);
+    padding: 1px 4px;
+    border-radius: 3px;
+    font-size: 12px;
+  }
+  li {
+    margin: 4px 0;
+  }
+  .narrow td:first-child {
+    font-weight: 600;
+    width: 90px;
+  }
+  .narrow td {
+    white-space: normal;
+  }
+</style>

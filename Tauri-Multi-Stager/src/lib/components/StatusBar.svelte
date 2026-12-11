@@ -1,0 +1,124 @@
+<script lang="ts">
+  // VS Code Status Bar. Turns blue while a run is active (like a debug session).
+  // Elapsed time is derived from Rust's run.startedAt; the 1 s tick is purely
+  // presentational.
+  import { onMount } from 'svelte';
+  import { api } from '$lib/api';
+  import { app, readyCount } from '$lib/state/app.svelte';
+  import { bytes, hms, percent } from '$lib/format';
+
+  let now = $state(Date.now());
+  onMount(() => {
+    const t = setInterval(() => (now = Date.now()), 1000);
+    return () => clearInterval(t);
+  });
+
+  const run = $derived(app.run);
+  const running = $derived(run?.running ?? false);
+  const pct = $derived(run ? percent(run.sent, run.total) : 0);
+  const elapsed = $derived(run ? (run.finishedAt ?? now) - run.startedAt : 0);
+  const passed = $derived(run?.devices.filter((d) => d.ok === true).length ?? 0);
+  const failed = $derived(run?.devices.filter((d) => d.ok === false).length ?? 0);
+  const ready = $derived(readyCount());
+  const connected = $derived(app.devices.length);
+  const problems = $derived(
+    app.devices.filter((d) => d.state === 'error' || d.state === 'unresponsive').length,
+  );
+
+  const go = (v: string) => api.updateSettings({ activeView: v });
+</script>
+
+<footer class="statusbar" class:running>
+  <div class="side">
+    <button class="item" title="Connected devices — open Setup" onclick={() => go('setup')}>
+      {#if app.connecting}
+        <i class="codicon codicon-loading codicon-modifier-spin"></i> Connecting…
+      {:else}
+        <i class="codicon codicon-plug"></i>
+        {ready}/{connected} ready
+      {/if}
+    </button>
+    {#if problems}
+      <button class="item" title="Devices with problems" onclick={() => go('devices')}>
+        <i class="codicon codicon-error"></i>
+        {problems}
+      </button>
+    {/if}
+    {#if run}
+      <button class="item" title="Run progress — open Devices" onclick={() => go('devices')}>
+        {#if running}
+          <i class="codicon codicon-sync codicon-modifier-spin"></i>
+          Staging {pct.toFixed(1)}% · {bytes(run.sent)} / {bytes(run.total)}
+        {:else}
+          <i class="codicon codicon-check-all"></i>
+          Run #{run.id}: {passed} passed{failed ? `, ${failed} failed` : ''}
+        {/if}
+      </button>
+      <span class="item static" title="Elapsed">
+        <i class="codicon codicon-watch"></i>
+        {hms(elapsed)}
+      </span>
+    {/if}
+  </div>
+  <div class="side">
+    {#if app.settings.simulatorEnabled}
+      <span class="item static" title="Simulated units are listed as SIM ports">
+        <i class="codicon codicon-beaker"></i> Simulator
+      </span>
+    {/if}
+    <button
+      class="item"
+      title="Keyboard input goes to {app.settings.broadcast ? 'all devices' : 'the focused terminal'} — click to toggle"
+      onclick={() => api.updateSettings({ broadcast: !app.settings.broadcast })}
+    >
+      <i class="codicon {app.settings.broadcast ? 'codicon-broadcast' : 'codicon-terminal'}"></i>
+      {app.settings.broadcast ? 'Broadcast' : 'Single'}
+    </button>
+    <span class="item static">115200 8N1</span>
+    <span class="item static">v{app.version}</span>
+  </div>
+</footer>
+
+<style>
+  .statusbar {
+    height: 22px;
+    flex-shrink: 0;
+    display: flex;
+    justify-content: space-between;
+    background: var(--statusbar-bg);
+    color: var(--statusbar-fg);
+    border-top: 1px solid var(--statusbar-border);
+    font-size: 12px;
+  }
+  .statusbar.running {
+    background: var(--statusbar-run-bg);
+    color: var(--statusbar-run-fg);
+    border-top-color: var(--statusbar-run-bg);
+  }
+  .side {
+    display: flex;
+    align-items: stretch;
+    padding: 0 6px;
+  }
+  .item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 6px;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .item .codicon {
+    font-size: 14px !important;
+  }
+  .item:hover:not(.static) {
+    background: var(--statusbar-hover);
+  }
+  .item.static {
+    cursor: default;
+  }
+</style>

@@ -1,0 +1,75 @@
+# 03 — IPC contract
+
+TypeScript types for everything below are in `src/lib/types.ts`; the typed
+wrappers are in `src/lib/api.ts`. All commands return `Promise<T>` and reject
+with a plain string message.
+
+## Commands (UI → Rust)
+
+| Command | Args | Returns | Notes |
+|---|---|---|---|
+| `get_snapshot` | – | `AppSnapshot` | Everything; called once on start (and after a reload). |
+| `refresh_ports` | – | `PortInfo[]` | Also emits `state://ports`. |
+| `set_selected_ports` | `ports: string[]` | – | Persisted. |
+| `connect` | – | – | Reconciles open ports with the selection, then alive-checks. Async via events. |
+| `disconnect` | `ports?: string[]` | – | All when omitted. |
+| `probe` | `ports?: string[]` | – | Re-run the alive check. |
+| `send_input` | `data: string, port?: string` | `number` (devices reached) | Raw xterm data. Broadcast setting decides the targets. Staging devices excluded. |
+| `run_command` | `id: CommandId, ports?: string[]` | `number` | Quick / maintenance commands from the Rust table. |
+| `get_terminal_history` | `port` | `{ data: base64, end: number }` | Replay on terminal mount. |
+| `clear_terminal` | `port` | – | Emits `terminal://cleared`. |
+| `set_steps` | `steps: Step[]` | – | Reorder / enable / rename / remove custom. Validated in Rust. |
+| `add_custom_step` | – | `string` (id) | |
+| `set_step_path` | `id, path: string \| null` | – | Setting a path enables the step. |
+| `pick_step_file` | `id` | – | Native picker in Rust; result arrives as `state://steps`. |
+| `update_settings` | `patch: SettingsPatch` | – | theme, viewMode, activeView, activeDevice, broadcast, eraseBeforeFirmOrPers, simulatorEnabled, simulatorCount |
+| `start_run` | – | `number` (run id) | Validates plan, runs on Ready devices. |
+| `cancel_run` | `port?: string` | – | All devices when omitted. |
+| `clear_tracker` | – | – | |
+| `export_tracker` | – | – | Save dialog in Rust. |
+| `choose_tracker_location` / `reset_tracker_location` | – | – | Where the live CSV is written. |
+| `open_path` / `reveal_path` | `which: 'data' \| 'log' \| 'tracker'` | – | Opener plugin. |
+| `clear_logs` | – | – | Buffer + file. |
+| `list_commands` | – | `CommandView[]` | Also in the snapshot. |
+
+## Events (Rust → UI)
+
+Every `state://*` payload is the **complete** current value — replace, don't merge.
+
+| Event | Payload | When |
+|---|---|---|
+| `state://settings` | `Settings` | any settings change |
+| `state://steps` | `StepView[]` | step list or a step file changed |
+| `state://ports` | `PortInfo[]` | port refresh |
+| `state://devices` | `DeviceView[]` | connect/disconnect, state change, parsed fields change |
+| `state://connecting` | `boolean` | connect/probe start/end |
+| `state://run` | `RunView \| null` | run start, phase changes, progress (≤10 Hz), results, finish |
+| `state://tracker` | `TrackerRow[]` | tracker file changed |
+| `terminal://data` | `{ port, offset, data }` | device output, batched ~30 ms |
+| `terminal://cleared` | `port` | scrollback cleared |
+| `log://entry` | `LogEntry` | every log line |
+| `log://cleared` | – | logs cleared |
+
+## Key types (abridged)
+
+```ts
+type DeviceState = 'probing' | 'ready' | 'unresponsive' | 'staging' | 'error';
+type Verdict = 'pass' | 'fail' | 'warn' | 'neutral';
+type Phase = 'queued' | 'erasingConfig' | 'enteringDownload' | 'transferring'
+           | 'installing' | 'awaitingResponsive' | 'stepDone'
+           | 'passed' | 'failed' | 'cancelled';
+
+interface DeviceView {
+  port: string; simulated: boolean; state: DeviceState; detail: string | null;
+  fields: { imei, iccid, serverIp, serverConnection, gprs, gps, fwVersion, family };
+  verdicts: { fwVersion, serverIp, serverConnection, gprs, gps };   // Verdict | null
+  pushedFirmware: string | null; pushedPersonality: string | null;
+}
+
+interface RunView {
+  id: number; running: boolean; startedAt: number; finishedAt: number | null;
+  steps: { id, kind, label, fileName, size }[];
+  devices: { port, phase, stepIndex, sent, total, ok, message, failedStepId }[];
+  skipped: string[]; sent: number; total: number;
+}
+```

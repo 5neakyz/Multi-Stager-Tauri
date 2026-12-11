@@ -1,0 +1,281 @@
+//! The device actor: a dedicated OS thread that exclusively owns one port.
+//!
+//! Loop: handle one pending command → read for ≤20 ms → ingest bytes →
+//! housekeeping (batched terminal emit, throttled parse, settle detection).
+//!
+//! Writes with a key gap keep reading during the gap ([`Actor::pump`]), so the
+//! terminal never stalls while a menu sequence is typed.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use super::{DeviceCmd, DeviceEvents, DeviceShared, ProgressFn};
+use crate::parsing::fields::{self, ScreenFields};
+use crate::protocol::markers::DOWNLOAD_PROMPT_LOWER;
+use crate::protocol::timing::*;
+use crate::protocol::xmodem::{self, ChecksumMode, NAK, XmodemConfig};
+use crate::serial::transport::Transport;
+
+const ESC: u8 = 0x1B;
+
+pub struct Actor {
+    port: String,
+    transport: Box<dyn Transport>,
+    rx: Receiver<DeviceCmd>,
+    shared: Arc<Mutex<DeviceShared>>,
+    events: Arc<dyn DeviceEvents>,
+    buf: Vec<u8>,
+    // terminal batching
+    pending: Vec<u8>,
+    pending_offset: u64,
+    last_emit: Instant,
+    // parsing / settle detection
+    seen_gen: u64,
+    parsed_gen: u64,
+    settled_gen: u64,
+    last_change: Instant,
+    last_parse: Instant,
+    last_fields: ScreenFields,
+}
+
+impl Actor {
+    pub fn new(
+        port: &str,
+        transport: Box<dyn Transport>,
+        rx: Receiver<DeviceCmd>,
+        shared: Arc<Mutex<DeviceShared>>,
+        events: Arc<dyn DeviceEvents>,
+    ) -> Self {
+        let now = Instant::now();
+        Self {
+            port: port.to_string(),
+            transport,
+            rx,
+            shared,
+            events,
+            buf: vec![0u8; 4096],
+            pending: Vec::new(),
+            pending_offset: 0,
+            last_emit: now,
+            seen_gen: 0,
+            parsed_gen: 0,
+            settled_gen: 0,
+            last_change: now,
+            last_parse: now,
+            last_fields: ScreenFields::default(),
+        }
+    }
+
+    pub fn run(mut self) {
+        loop {
+            match self.rx.try_recv() {
+                Ok(DeviceCmd::Shutdown) => break,
+                Ok(cmd) => self.handle(cmd),
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => break,
+            }
+            if let Err(e) = self.read_once(READ_SLICE) {
+                self.housekeeping(true);
+                self.events.link_lost(&self.port, &e);
+                return;
+            }
+            self.housekeeping(false);
+        }
+        self.housekeeping(true);
+    }
+
+    fn handle(&mut self, cmd: DeviceCmd) {
+        match cmd {
+            DeviceCmd::Write { bytes, gap, reply } => {
+                let r = self.write_keys(&bytes, gap);
+                if let Some(reply) = reply {
+                    let _ = reply.send(r);
+                }
+            }
+            DeviceCmd::Push {
+                data,
+                cancel,
+                progress,
+                reply,
+            } => {
+                let r = self.push(&data, &cancel, progress);
+                let _ = reply.send(r);
+            }
+            DeviceCmd::Shutdown => {}
+        }
+    }
+
+    /// Read once; ingest whatever arrived. Errors are fatal (port lost).
+    fn read_once(&mut self, timeout: Duration) -> Result<usize, String> {
+        let mut buf = std::mem::take(&mut self.buf);
+        let r = self.transport.read(&mut buf, timeout);
+        let out = match r {
+            Ok(n) => {
+                if n > 0 {
+                    self.ingest(&buf[..n]);
+                }
+                Ok(n)
+            }
+            Err(e) => Err(format!("serial read failed: {e}")),
+        };
+        self.buf = buf;
+        out
+    }
+
+    /// Keep reading for `dur` (used for key gaps).
+    fn pump(&mut self, dur: Duration) -> Result<(), String> {
+        let deadline = Instant::now() + dur;
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(());
+            }
+            self.read_once((deadline - now).min(READ_SLICE))?;
+            self.housekeeping(false);
+        }
+    }
+
+    fn write_keys(&mut self, bytes: &[u8], gap: Duration) -> Result<(), String> {
+        if gap.is_zero() {
+            return self
+                .transport
+                .write_all(bytes)
+                .map_err(|e| format!("{}: write failed: {e}", self.port));
+        }
+        for &b in bytes {
+            self.transport
+                .write_all(&[b])
+                .map_err(|e| format!("{}: write failed: {e}", self.port))?;
+            self.pump(gap)?;
+        }
+        Ok(())
+    }
+
+    fn ingest(&mut self, bytes: &[u8]) {
+        let offset = {
+            let mut s = self.shared.lock().unwrap();
+            s.screen.feed(bytes);
+            s.history.push(bytes)
+        };
+        if self.pending.is_empty() {
+            self.pending_offset = offset;
+        }
+        self.pending.extend_from_slice(bytes);
+    }
+
+    fn housekeeping(&mut self, force: bool) {
+        let now = Instant::now();
+        if !self.pending.is_empty()
+            && (force || now.duration_since(self.last_emit) >= TERMINAL_EMIT_INTERVAL)
+        {
+            self.events
+                .terminal(&self.port, self.pending_offset, &self.pending);
+            self.pending.clear();
+            self.last_emit = now;
+        }
+
+        let generation = self.shared.lock().unwrap().screen.generation();
+        if generation != self.seen_gen {
+            self.seen_gen = generation;
+            self.last_change = now;
+        }
+
+        if generation != self.parsed_gen
+            && (force || now.duration_since(self.last_parse) >= SCREEN_PARSE_INTERVAL)
+        {
+            let text = self.shared.lock().unwrap().screen.text();
+            let parsed = fields::parse(&text);
+            let changed = self.shared.lock().unwrap().fields.merge_from(&parsed);
+            self.parsed_gen = generation;
+            self.last_parse = now;
+            self.last_fields = parsed;
+            if changed {
+                self.events.fields_changed(&self.port);
+            }
+        }
+
+        if generation == self.parsed_gen
+            && generation != self.settled_gen
+            && now.duration_since(self.last_change) >= TRACKER_SETTLE
+        {
+            self.settled_gen = generation;
+            if self.last_fields.imei.is_some() {
+                self.events.screen_settled(&self.port, &self.last_fields);
+            }
+        }
+    }
+
+    /// File push (doc 02 §6) — steps 2–4. Step 1 (alive) and 6–7 (install
+    /// checker, responsive) are done by the staging runner.
+    fn push(
+        &mut self,
+        data: &[u8],
+        cancel: &AtomicBool,
+        mut progress: ProgressFn,
+    ) -> Result<u64, String> {
+        // 2. Download menu.
+        self.write_keys(&[ESC, b'6'], KEY_GAP)?;
+
+        // 3. Wait for the receiver's first 'C' (CRC) or NAK (checksum). Output
+        //    before it is normal terminal text ("Firmware or Config via 1K Xmodem:").
+        let start = Instant::now();
+        let mut window: VecDeque<u8> = VecDeque::with_capacity(DOWNLOAD_PROMPT_LOWER.len());
+        let mut prompt_seen = false;
+        let mut buf = vec![0u8; 1024];
+        let mode = 'wait: loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".into());
+            }
+            if start.elapsed() > DOWNLOAD_START_TIMEOUT {
+                return Err("unit did not start the XMODEM receive (no 'C' after ESC 6)".into());
+            }
+            let n = self
+                .transport
+                .read(&mut buf, READ_SLICE)
+                .map_err(|e| format!("serial read failed: {e}"))?;
+            for i in 0..n {
+                let b = buf[i];
+                let accept = prompt_seen || start.elapsed() > DOWNLOAD_MARKER_GRACE;
+                if accept && (b == b'C' || b == NAK) {
+                    self.ingest(&buf[..i]);
+                    self.housekeeping(true);
+                    break 'wait if b == b'C' {
+                        ChecksumMode::Crc16
+                    } else {
+                        ChecksumMode::Sum8
+                    };
+                }
+                if window.len() == DOWNLOAD_PROMPT_LOWER.len() {
+                    window.pop_front();
+                }
+                window.push_back(b.to_ascii_lowercase());
+                if window.iter().eq(DOWNLOAD_PROMPT_LOWER.iter()) {
+                    prompt_seen = true;
+                }
+            }
+            self.ingest(&buf[..n]);
+            self.housekeeping(false);
+        };
+
+        // 4. XMODEM-1K. The actor owns the port, so nothing else can read the ACKs.
+        let cfg = XmodemConfig {
+            ack_timeout: XMODEM_ACK_TIMEOUT,
+            retries: XMODEM_RETRIES,
+        };
+        let result = xmodem::send(
+            self.transport.as_mut(),
+            data,
+            mode,
+            &cfg,
+            cancel,
+            &mut *progress,
+        );
+
+        // Only post-transfer output may satisfy the install checker.
+        self.shared.lock().unwrap().screen.reset();
+        result.map_err(|e| e.to_string())
+    }
+}

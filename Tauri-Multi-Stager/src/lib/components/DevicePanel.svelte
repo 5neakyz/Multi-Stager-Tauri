@@ -1,0 +1,206 @@
+<script lang="ts">
+  // One device: status header (N-3), verdict chips (P-23/U-4), per-device run
+  // phase + progress (N-4), result (P-14), and the live terminal (P-17).
+  // Everything shown comes from the Rust mirror.
+  import { api } from '$lib/api';
+  import { app, runDevice } from '$lib/state/app.svelte';
+  import { confirm } from '$lib/state/ui.svelte';
+  import { bytes, percent, phaseLabel, stateLabel } from '$lib/format';
+  import type { DeviceView, Verdict } from '$lib/types';
+  import DeviceTerminal from './DeviceTerminal.svelte';
+
+  let { device, onfocus }: { device: DeviceView; onfocus?: () => void } = $props();
+
+  const rd = $derived(runDevice(device.port));
+  const active = $derived(
+    !!rd && !!app.run?.running && !['passed', 'failed', 'cancelled'].includes(rd.phase),
+  );
+  const pct = $derived(rd ? percent(rd.sent, rd.total) : 0);
+  const step = $derived(
+    rd && rd.stepIndex != null ? app.run?.steps[rd.stepIndex] : undefined,
+  );
+  const dotClass = $derived(
+    rd?.ok === false && !active
+      ? 'fail'
+      : device.state === 'ready' && rd?.ok === true
+        ? 'pass'
+        : device.state,
+  );
+
+  const f = $derived(device.fields);
+  const v = $derived(device.verdicts);
+  const vc = (x: Verdict | null) => (x ? `v-${x}` : '');
+  const vi = (x: Verdict | null) =>
+    x === 'pass' ? 'codicon-pass' : x === 'fail' ? 'codicon-error' : x === 'warn' ? 'codicon-warning' : '';
+
+  async function abort() {
+    const ok = await confirm({
+      title: `Abort ${device.port}?`,
+      message: 'The current transfer is cancelled; other devices continue.',
+      confirmLabel: 'Abort',
+      danger: true,
+    });
+    if (ok) api.cancelRun(device.port);
+  }
+</script>
+
+{#snippet chip(label: string, value: string | null, verdict: Verdict | null, title = '')}
+  <span class="chip {vc(verdict)}" title={title || label}>
+    <span class="k">{label}</span>
+    <span class="val mono">{value ?? '—'}</span>
+    {#if vi(verdict)}<i class="codicon {vi(verdict)}"></i>{/if}
+  </span>
+{/snippet}
+
+<div class="panel">
+  <header class="head">
+    <span class="dot {dotClass}"></span>
+    <span class="port">{device.port}</span>
+    {#if f.family}<span class="badge">{f.family}</span>{/if}
+    {#if device.simulated}<span class="badge" title="Simulated unit">SIM</span>{/if}
+    <span class="muted">{stateLabel[device.state]}</span>
+
+    {#if rd}
+      <span class="sep"></span>
+      {#if active}
+        <span class="phase">
+          {#if step}<span class="muted">Step {rd.stepIndex! + 1}/{app.run!.steps.length}</span>
+            {step.label} ·{/if}
+          {phaseLabel[rd.phase]}
+          {#if rd.phase === 'transferring'}<span class="mono">{pct.toFixed(0)}%</span>{/if}
+        </span>
+      {:else if rd.ok === true}
+        <span class="v-pass result"><i class="codicon codicon-pass-filled"></i> Passed</span>
+      {:else if rd.ok === false}
+        <span class="v-fail result selectable" title={rd.message ?? ''}>
+          <i class="codicon codicon-error"></i> {rd.message}
+        </span>
+      {/if}
+    {/if}
+
+    <span class="spacer"></span>
+    {#if active}
+      <button class="icon-btn" title="Abort this device" aria-label="Abort" onclick={abort}>
+        <i class="codicon codicon-debug-stop"></i>
+      </button>
+    {/if}
+    <button
+      class="icon-btn"
+      title="Clear terminal"
+      aria-label="Clear terminal"
+      onclick={() => api.clearTerminal(device.port)}
+    >
+      <i class="codicon codicon-clear-all"></i>
+    </button>
+  </header>
+
+  <div class="fields">
+    {#if device.state === 'error' || device.state === 'unresponsive'}
+      <span class="v-fail detail selectable"><i class="codicon codicon-warning"></i> {device.detail}</span>
+    {:else}
+      {@render chip('IMEI', f.imei, null)}
+      {@render chip('FW', f.fwVersion, v.fwVersion, 'Firmware version (checked against the firmware file name)')}
+      {@render chip('SRVR', f.serverIp, v.serverIp, 'Server IP (checked against the personality HostIP)')}
+      {@render chip('', f.serverConnection, v.serverConnection, 'Server connection')}
+      {@render chip('GPRS', f.gprs, v.gprs)}
+      {@render chip('GPS', f.gps, v.gps, 'GPS fix')}
+    {/if}
+    {#if rd && active && rd.total}
+      <span class="spacer"></span>
+      <span class="muted mono small">{bytes(rd.sent)} / {bytes(rd.total)}</span>
+    {/if}
+  </div>
+
+  <div class="progress" class:ok={rd?.ok === true} class:bad={rd?.ok === false}>
+    <div style="width: {rd ? (rd.ok != null ? 100 : pct) : 0}%"></div>
+  </div>
+
+  <div class="term">
+    <DeviceTerminal port={device.port} {onfocus} />
+  </div>
+</div>
+
+<style>
+  .panel {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    height: 100%;
+    background: var(--term-bg);
+    border: 1px solid var(--border);
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 30px;
+    padding: 0 6px 0 10px;
+    background: var(--bg-sidebar);
+    white-space: nowrap;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+  .port {
+    font-weight: 600;
+    color: var(--fg-strong);
+  }
+  .sep {
+    width: 1px;
+    height: 14px;
+    background: var(--border-strong);
+  }
+  .phase,
+  .result {
+    display: inline-flex;
+    gap: 4px;
+    align-items: center;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .spacer {
+    flex: 1;
+  }
+  .fields {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    padding: 4px 10px;
+    min-height: 26px;
+    background: var(--bg-sidebar);
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .chip .k {
+    color: var(--fg-muted);
+    font-size: 11px;
+  }
+  .chip .val {
+    color: inherit;
+  }
+  .chip:not([class*='v-']) .val {
+    color: var(--fg);
+  }
+  .chip .codicon {
+    font-size: 13px !important;
+  }
+  .detail {
+    display: inline-flex;
+    gap: 4px;
+    align-items: center;
+  }
+  .small {
+    font-size: 11px;
+  }
+  .term {
+    flex: 1;
+    min-height: 0;
+  }
+</style>

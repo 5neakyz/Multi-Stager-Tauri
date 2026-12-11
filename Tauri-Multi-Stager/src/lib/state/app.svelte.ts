@@ -1,0 +1,110 @@
+// The UI's MIRROR of Rust state.
+//
+// Rules (docs/04-frontend.md):
+//  * Rust is the source of truth. This object is filled from `get_snapshot`
+//    once, then each `state://*` event REPLACES one slice.
+//  * It is module-level, so it outlives every component. Views can be
+//    destroyed and recreated (tab switches) and render the current state
+//    immediately — nothing is fetched or lost.
+//  * Components never write to it directly; they call `api.*` and wait for
+//    the event.
+
+import { listen } from '@tauri-apps/api/event';
+import { api } from '../api';
+import type {
+  AppSnapshot,
+  CommandView,
+  DeviceView,
+  LogEntry,
+  PortInfo,
+  RunView,
+  Settings,
+  StepView,
+  TrackerRow,
+} from '../types';
+import { initTerminalBus } from '../terminalBus';
+
+const LOG_LIMIT = 5000;
+
+export const app = $state({
+  ready: false,
+  error: null as string | null,
+  version: '',
+  dataDir: '',
+  logPath: null as string | null,
+  trackerPath: '',
+  settings: null as unknown as Settings,
+  steps: [] as StepView[],
+  ports: [] as PortInfo[],
+  devices: [] as DeviceView[],
+  connecting: false,
+  run: null as RunView | null,
+  tracker: [] as TrackerRow[],
+  logs: [] as LogEntry[],
+  commands: [] as CommandView[],
+});
+
+let started = false;
+
+export async function initApp() {
+  if (started) return;
+  started = true;
+
+  // Subscribe FIRST so nothing emitted during the snapshot round-trip is missed.
+  await Promise.all([
+    listen<Settings>('state://settings', (e) => (app.settings = e.payload)),
+    listen<StepView[]>('state://steps', (e) => (app.steps = e.payload)),
+    listen<PortInfo[]>('state://ports', (e) => (app.ports = e.payload)),
+    listen<DeviceView[]>('state://devices', (e) => (app.devices = e.payload)),
+    listen<boolean>('state://connecting', (e) => (app.connecting = e.payload)),
+    listen<RunView | null>('state://run', (e) => (app.run = e.payload)),
+    listen<TrackerRow[]>('state://tracker', (e) => {
+      app.tracker = e.payload;
+    }),
+    listen<LogEntry>('log://entry', (e) => {
+      app.logs.push(e.payload);
+      if (app.logs.length > LOG_LIMIT) app.logs.splice(0, app.logs.length - LOG_LIMIT);
+    }),
+    listen('log://cleared', () => (app.logs = [])),
+    initTerminalBus(),
+  ]);
+
+  try {
+    applySnapshot(await api.getSnapshot());
+    app.ready = true;
+  } catch (e) {
+    app.error = String(e);
+  }
+}
+
+function applySnapshot(s: AppSnapshot) {
+  app.version = s.version;
+  app.dataDir = s.dataDir;
+  app.logPath = s.logPath;
+  app.trackerPath = s.trackerPath;
+  app.settings = s.settings;
+  app.steps = s.steps;
+  app.ports = s.ports;
+  app.devices = s.devices;
+  app.connecting = s.connecting;
+  app.run = s.run;
+  app.tracker = s.tracker;
+  // Live log events may have arrived before the snapshot: merge by seq.
+  const known = new Set(s.logs.map((l) => l.seq));
+  app.logs = [...s.logs, ...app.logs.filter((l) => !known.has(l.seq))];
+  app.commands = s.commands;
+}
+
+// ---- derived helpers (pure functions of the mirror) ------------------------------
+
+export function runDevice(port: string) {
+  return app.run?.devices.find((d) => d.port === port) ?? null;
+}
+
+export function readyCount() {
+  return app.devices.filter((d) => d.state === 'ready').length;
+}
+
+export function isRunning() {
+  return app.run?.running ?? false;
+}

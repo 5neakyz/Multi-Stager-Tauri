@@ -1,0 +1,448 @@
+/*
+ * VS Code look & feel: colour tokens from the default "Dark Modern" / "Light Modern"
+ * themes, Segoe UI 13px, codicons. Components only use these variables.
+ * The theme is chosen in Rust settings and applied as <html data-theme="...">.
+ */
+
+:root,
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #1f1f1f; /* editor.background */
+  --bg-sidebar: #181818; /* sideBar.background */
+  --bg-activity: #181818; /* activityBar.background */
+  --bg-panel: #181818;
+  --bg-elevated: #252526; /* widgets, cards */
+  --bg-input: #313131; /* input.background */
+  --bg-hover: #2a2d2e; /* list.hoverBackground */
+  --bg-active: #04395e; /* list.activeSelectionBackground */
+  --bg-tab-inactive: #181818;
+  --bg-tab-active: #1f1f1f;
+  --border: #2b2b2b; /* panel/sidebar borders */
+  --border-strong: #3c3c3c;
+  --border-input: #3c3c3c;
+  --focus: #0078d4; /* focusBorder */
+  --fg: #cccccc; /* foreground */
+  --fg-strong: #ffffff;
+  --fg-muted: #9d9d9d; /* descriptionForeground */
+  --fg-dim: #6e7681;
+  --fg-activity: #868686; /* activityBar.inactiveForeground */
+  --fg-activity-active: #d7d7d7;
+  --accent: #0078d4; /* activityBar.activeBorder / button.background */
+  --btn-bg: #0078d4;
+  --btn-bg-hover: #026ec1;
+  --btn-fg: #ffffff;
+  --btn2-bg: #313131; /* button.secondaryBackground */
+  --btn2-bg-hover: #3c3c3c;
+  --btn2-fg: #cccccc;
+  --statusbar-bg: #181818; /* statusBar.background (Modern) */
+  --statusbar-fg: #cccccc;
+  --statusbar-border: #2b2b2b;
+  --statusbar-run-bg: #0078d4; /* while a run is active, like a debug session */
+  --statusbar-run-fg: #ffffff;
+  --statusbar-hover: rgba(255, 255, 255, 0.12);
+  --badge-bg: #616161;
+  --badge-fg: #f8f8f8;
+  --pass: #2ea043;
+  --pass-fg: #3fb950;
+  --fail: #f85149;
+  --fail-fg: #f85149;
+  --warn: #cca700;
+  --warn-fg: #cca700;
+  --info: #3794ff;
+  --neutral: #8b949e;
+  --progress: #0078d4;
+  --scrollbar: rgba(121, 121, 121, 0.4);
+  --scrollbar-hover: rgba(100, 100, 100, 0.7);
+  --shadow: 0 0 8px 2px rgba(0, 0, 0, 0.36);
+  --term-bg: #181818;
+  --term-fg: #cccccc;
+  --term-cursor: #aeafad;
+  --term-selection: rgba(38, 79, 120, 0.7);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --bg-sidebar: #f8f8f8;
+  --bg-activity: #f8f8f8;
+  --bg-panel: #f8f8f8;
+  --bg-elevated: #ffffff;
+  --bg-input: #ffffff;
+  --bg-hover: #f2f2f2;
+  --bg-active: #e8e8e8;
+  --bg-tab-inactive: #f8f8f8;
+  --bg-tab-active: #ffffff;
+  --border: #e5e5e5;
+  --border-strong: #cecece;
+  --border-input: #cecece;
+  --focus: #005fb8;
+  --fg: #3b3b3b;
+  --fg-strong: #1f1f1f;
+  --fg-muted: #717171;
+  --fg-dim: #8b949e;
+  --fg-activity: #616161;
+  --fg-activity-active: #1f1f1f;
+  --accent: #005fb8;
+  --btn-bg: #005fb8;
+  --btn-bg-hover: #0258a8;
+  --btn-fg: #ffffff;
+  --btn2-bg: #e5e5e5;
+  --btn2-bg-hover: #cccccc;
+  --btn2-fg: #3b3b3b;
+  --statusbar-bg: #f8f8f8;
+  --statusbar-fg: #3b3b3b;
+  --statusbar-border: #e5e5e5;
+  --statusbar-run-bg: #005fb8;
+  --statusbar-run-fg: #ffffff;
+  --statusbar-hover: rgba(0, 0, 0, 0.08);
+  --badge-bg: #cccccc;
+  --badge-fg: #3b3b3b;
+  --pass: #2da44e;
+  --pass-fg: #1a7f37;
+  --fail: #cf222e;
+  --fail-fg: #cf222e;
+  --warn: #bf8700;
+  --warn-fg: #9a6700;
+  --info: #0969da;
+  --neutral: #6e7781;
+  --progress: #005fb8;
+  --scrollbar: rgba(100, 100, 100, 0.4);
+  --scrollbar-hover: rgba(100, 100, 100, 0.7);
+  --shadow: 0 0 8px 2px rgba(0, 0, 0, 0.16);
+  --term-bg: #ffffff;
+  --term-fg: #3b3b3b;
+  --term-cursor: #000000;
+  --term-selection: rgba(173, 214, 255, 0.8);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe WPC', 'Segoe UI', system-ui, Ubuntu,
+    'Droid Sans', sans-serif;
+  font-size: 13px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+.mono,
+code,
+kbd {
+  font-family: Consolas, 'Courier New', monospace;
+}
+
+input,
+select,
+textarea,
+button {
+  font: inherit;
+  color: inherit;
+}
+
+/* ---- scrollbars (VS Code style: thin, square, overlay-ish) ---- */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-hover);
+}
+
+/* ---- buttons ---- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  cursor: pointer;
+  white-space: nowrap;
+  line-height: 1;
+}
+.btn:hover:not(:disabled) {
+  background: var(--btn-bg-hover);
+}
+.btn:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: 2px;
+}
+.btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.btn.secondary {
+  background: var(--btn2-bg);
+  color: var(--btn2-fg);
+}
+.btn.secondary:hover:not(:disabled) {
+  background: var(--btn2-bg-hover);
+}
+.btn.danger {
+  background: #c72e0f;
+}
+.btn.danger:hover:not(:disabled) {
+  background: #a3260c;
+}
+.btn.small {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+/* Icon-only toolbar button (VS Code "action item"). */
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg);
+  cursor: pointer;
+}
+.icon-btn:hover:not(:disabled) {
+  background: var(--statusbar-hover);
+}
+.icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.icon-btn.active {
+  background: var(--statusbar-hover);
+  outline: 1px solid var(--focus);
+}
+
+/* ---- inputs ---- */
+.input,
+select.input {
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--border-input);
+  border-radius: 2px;
+  background: var(--bg-input);
+  color: var(--fg);
+  outline: none;
+}
+.input:focus {
+  border-color: var(--focus);
+}
+
+input[type='checkbox'] {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1px solid var(--border-input);
+  border-radius: 3px;
+  background: var(--bg-input);
+  cursor: pointer;
+  display: inline-grid;
+  place-content: center;
+  flex-shrink: 0;
+}
+input[type='checkbox']:checked {
+  background: var(--btn-bg);
+  border-color: var(--btn-bg);
+}
+input[type='checkbox']:checked::after {
+  content: '';
+  width: 9px;
+  height: 5px;
+  border-left: 2px solid #fff;
+  border-bottom: 2px solid #fff;
+  transform: rotate(-45deg) translate(1px, -1px);
+}
+input[type='checkbox']:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: 1px;
+}
+input[type='checkbox']:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* ---- section headers (VS Code side bar pane headers) ---- */
+.pane-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px 0 12px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  color: var(--fg);
+}
+.pane-header .spacer {
+  flex: 1;
+}
+
+.view-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 35px;
+  padding: 0 8px 0 20px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--fg);
+  flex-shrink: 0;
+}
+.view-title .spacer {
+  flex: 1;
+}
+
+.muted {
+  color: var(--fg-muted);
+}
+.dim {
+  color: var(--fg-dim);
+}
+
+/* ---- status pills / badges ---- */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  height: 18px;
+  border-radius: 9px;
+  font-size: 11px;
+  background: var(--badge-bg);
+  color: var(--badge-fg);
+  white-space: nowrap;
+}
+
+.v-pass {
+  color: var(--pass-fg);
+}
+.v-fail {
+  color: var(--fail-fg);
+}
+.v-warn {
+  color: var(--warn-fg);
+}
+.v-neutral {
+  color: var(--neutral);
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.dot.ready,
+.dot.pass {
+  background: var(--pass);
+}
+.dot.unresponsive,
+.dot.error,
+.dot.fail {
+  background: var(--fail);
+}
+.dot.probing,
+.dot.staging {
+  background: var(--info);
+  animation: pulse 1s ease-in-out infinite;
+}
+.dot.off {
+  background: var(--neutral);
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.progress {
+  height: 2px;
+  background: transparent;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.progress > div {
+  height: 100%;
+  background: var(--progress);
+  transition: width 0.15s linear;
+}
+.progress.ok > div {
+  background: var(--pass);
+}
+.progress.bad > div {
+  background: var(--fail);
+}
+
+/* ---- tables ---- */
+table.grid {
+  border-collapse: collapse;
+  width: 100%;
+}
+table.grid th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-sidebar);
+  font-weight: 600;
+  text-align: left;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  white-space: nowrap;
+}
+table.grid td {
+  padding: 3px 10px;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--border);
+  user-select: text;
+}
+table.grid tbody tr:hover {
+  background: var(--bg-hover);
+}
+
+.selectable {
+  user-select: text;
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 100%;
+  padding: 24px;
+  color: var(--fg-muted);
+  text-align: center;
+}
+.empty .codicon {
+  font-size: 40px !important;
+  opacity: 0.4;
+}

@@ -1,0 +1,57 @@
+//! All protocol timings in one place (doc 02 §1, §4–§7, §11).
+//!
+//! Values marked "Python parity" reproduce the original app; values marked
+//! "fix" deliberately differ to correct a bug listed in doc 03.
+
+use std::time::Duration;
+
+/// Serial link: 115200 8N1, no flow control (doc 02 §1).
+pub const BAUD_RATE: u32 = 115_200;
+
+/// Gap between characters of a menu command sequence (Python parity: 50 ms).
+pub const KEY_GAP: Duration = Duration::from_millis(50);
+
+/// How long one actor read call blocks. Small, so commands are picked up quickly.
+pub const READ_SLICE: Duration = Duration::from_millis(20);
+
+/// Liveness check: up to N × (ESC, wait) looking for "Main Menu" (Python parity).
+pub const ALIVE_ATTEMPTS: u32 = 5;
+pub const ALIVE_WAIT: Duration = Duration::from_millis(500);
+
+/// Erase config: wait after `ESC 9 h y` (Python parity).
+pub const ERASE_SETTLE: Duration = Duration::from_millis(500);
+
+/// Download (`ESC 6`): how long to wait for the receiver's first `C`/NAK.
+pub const DOWNLOAD_START_TIMEOUT: Duration = Duration::from_secs(30);
+/// If the "…Xmodem:" prompt has not been seen after this long, accept any `C`/NAK.
+pub const DOWNLOAD_MARKER_GRACE: Duration = Duration::from_secs(2);
+
+/// XMODEM: time to wait for ACK/NAK per block, and retries per block.
+pub const XMODEM_ACK_TIMEOUT: Duration = Duration::from_secs(10);
+pub const XMODEM_RETRIES: u32 = 16;
+
+/// Install checker (fix D-3): a real deadline, always sleeping between polls.
+pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(30);
+pub const INSTALL_POLL: Duration = Duration::from_millis(500);
+
+/// Post-install responsiveness: up to N alive checks with a gap (Python parity).
+pub const RESPONSIVE_ATTEMPTS: u32 = 30;
+pub const RESPONSIVE_GAP: Duration = Duration::from_millis(500);
+
+/// After a run: wait up to this long per device for a screen with an IMEI.
+pub const TRACKER_POST_RUN_WAIT: Duration = Duration::from_secs(5);
+/// A screen must be unchanged for this long before the tracker reads it
+/// (avoids recording half-drawn screens).
+pub const TRACKER_SETTLE: Duration = Duration::from_millis(250);
+
+/// Terminal bytes are batched and emitted to the UI at most this often.
+pub const TERMINAL_EMIT_INTERVAL: Duration = Duration::from_millis(30);
+/// Screen text is re-parsed for fields at most this often.
+pub const SCREEN_PARSE_INTERVAL: Duration = Duration::from_millis(100);
+/// Run progress events are throttled to this interval (≤10 Hz).
+pub const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Raw terminal scrollback kept per device in Rust (replayed when a view remounts).
+pub const TERMINAL_HISTORY_BYTES: usize = 512 * 1024;
+/// Upper bound for the "current screen" text used for parsing.
+pub const SCREEN_TEXT_LIMIT: usize = 64 * 1024;

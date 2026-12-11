@@ -1,0 +1,25 @@
+# Multi-Stager (Tauri) — implementation docs
+
+Migration of `Multi-ML-1.0` (Python / CustomTkinter) to Tauri v2 + Svelte 5,
+following the plan in `Project_docs/porting/`.
+
+| Doc | What |
+|---|---|
+| [01-architecture.md](01-architecture.md) | **Rust owns all state**; the UI mirror; why tab switches lose nothing; threads; persistence |
+| [02-rust-core.md](02-rust-core.md) | Module-by-module notes, deliberate differences from Python, tests |
+| [03-ipc-contract.md](03-ipc-contract.md) | Commands and events |
+| [04-frontend.md](04-frontend.md) | Svelte structure, state rules, VS Code design |
+| [05-simulator.md](05-simulator.md) | Built-in simulated units (`SIMn`) |
+| [06-parity-status.md](06-parity-status.md) | Feature parity checklist and open items |
+
+## Develop
+
+```bash
+npm install
+npm run tauri dev          # app with hot reload
+cd src-tauri && cargo test # 45 tests incl. end-to-end staging against the simulator
+npm run check              # svelte-check / TypeScript
+npm run tauri build        # NSIS + MSI installers in src-tauri/target/release/bundle
+```
+
+No hardware? **Settings → Simulator**, then select the `SIM` ports in Setup.

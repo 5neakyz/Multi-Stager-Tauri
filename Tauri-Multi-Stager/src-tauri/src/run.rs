@@ -1,0 +1,311 @@
+//! Run coordinator (P-10, P-14…P-16, P-25, N-1, N-2).
+//!
+//! ```text
+//! start_run:
+//!   plan = validate(settings)                  -> error before touching any unit
+//!   targets = devices in state Ready           (alive subset; others "skipped")
+//!   spawn one thread per target → runner::stage_device
+//!   join all
+//!   record per-device pushed files (S-5), log results
+//!   send ESC f to every connected device       (Production Test Screen)
+//!   tracker: wait ≤5 s per device for a settled screen with an IMEI
+//!   enable continuous tracker capture
+//! ```
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::device::{DeviceHandle, DeviceState};
+use crate::events;
+use crate::logger;
+use crate::parsing::fields;
+use crate::protocol::commands::{self, CommandId};
+use crate::protocol::timing::{KEY_GAP, TRACKER_POST_RUN_WAIT, TRACKER_SETTLE};
+use crate::settings::StepKind;
+use crate::staging::plan::{self, Plan};
+use crate::staging::progress::{Phase, RunDevice, RunStep, RunTracker, RunView, now_ms};
+use crate::staging::runner;
+use crate::state::AppState;
+
+pub fn start_run(app: AppHandle) -> Result<u64, String> {
+    let st = app.state::<AppState>();
+    if st.connecting.load(Ordering::Relaxed) {
+        return Err("Wait for connect to finish.".into());
+    }
+    if st.run_active.swap(true, Ordering::SeqCst) {
+        return Err("A run is already in progress.".into());
+    }
+    let prepared = (|| {
+        let plan = plan::build(&st.settings.lock().unwrap())?;
+        let all = st.devices.handles();
+        let (targets, skipped): (Vec<_>, Vec<_>) = all
+            .into_iter()
+            .partition(|h| h.state() == DeviceState::Ready);
+        if targets.is_empty() {
+            return Err(
+                "No ready devices — connect and wait for green before running.".to_string(),
+            );
+        }
+        Ok((plan, targets, skipped))
+    })();
+    let (plan, targets, skipped) = match prepared {
+        Ok(p) => p,
+        Err(e) => {
+            st.run_active.store(false, Ordering::SeqCst);
+            return Err(e);
+        }
+    };
+
+    let id = st.next_run_id.fetch_add(1, Ordering::Relaxed);
+    let per_device = plan.bytes_per_device();
+    let view = RunView {
+        id,
+        running: true,
+        started_at: now_ms(),
+        finished_at: None,
+        steps: plan
+            .steps
+            .iter()
+            .map(|s| RunStep {
+                id: s.id.clone(),
+                kind: s.kind,
+                label: s.label.clone(),
+                file_name: s.file_name.clone(),
+                size: s.data.len() as u64,
+            })
+            .collect(),
+        devices: targets
+            .iter()
+            .map(|h| RunDevice {
+                port: h.port.clone(),
+                phase: Phase::Queued,
+                step_index: None,
+                sent: 0,
+                total: per_device,
+                ok: None,
+                message: None,
+                failed_step_id: None,
+            })
+            .collect(),
+        skipped: skipped.iter().map(|h| h.port.clone()).collect(),
+        sent: 0,
+        total: per_device * targets.len() as u64,
+    };
+    let emit_app = app.clone();
+    let tracker = Arc::new(RunTracker::new(
+        view,
+        Box::new(move |v| {
+            let _ = emit_app.emit(events::RUN, Some(v));
+        }),
+    ));
+    *st.run.lock().unwrap() = Some(tracker.clone());
+
+    let mut cancels = HashMap::new();
+    for h in &targets {
+        cancels.insert(h.port.clone(), Arc::new(AtomicBool::new(false)));
+        st.devices.set_state(&h.port, DeviceState::Staging, None);
+    }
+    *st.cancels.lock().unwrap() = cancels.clone();
+    st.emit_devices();
+    tracker.update(true, |_| {});
+
+    logger::info(
+        "stager",
+        format!(
+            "Run #{id}: {} step(s) [{}] on {} device(s){}",
+            plan.steps.len(),
+            plan.steps
+                .iter()
+                .map(|s| s.label.as_str())
+                .collect::<Vec<_>>()
+                .join(" → "),
+            targets.len(),
+            if skipped.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "; skipped (not ready): {}",
+                    skipped
+                        .iter()
+                        .map(|h| h.port.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+        ),
+    );
+
+    let plan = Arc::new(plan);
+    std::thread::Builder::new()
+        .name(format!("run-{id}"))
+        .spawn(move || coordinate(app, plan, targets, cancels, tracker))
+        .map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+fn coordinate(
+    app: AppHandle,
+    plan: Arc<Plan>,
+    targets: Vec<DeviceHandle>,
+    cancels: HashMap<String, Arc<AtomicBool>>,
+    tracker: Arc<RunTracker>,
+) {
+    let st = app.state::<AppState>();
+
+    // One thread per device (S-7: no pool limit).
+    let workers: Vec<_> = targets
+        .iter()
+        .map(|h| {
+            let h = h.clone();
+            let plan = plan.clone();
+            let cancel = cancels[&h.port].clone();
+            let tracker = tracker.clone();
+            std::thread::spawn(move || {
+                let out = runner::stage_device(&h, &plan, &cancel, &tracker);
+                (h, out)
+            })
+        })
+        .collect();
+
+    let mut results = Vec::new();
+    for w in workers {
+        if let Ok((h, out)) = w.join() {
+            let phase = if out.ok {
+                Phase::Passed
+            } else if out.cancelled {
+                Phase::Cancelled
+            } else {
+                Phase::Failed
+            };
+            tracker.device(&h.port, true, |d| {
+                d.phase = phase;
+                d.ok = Some(out.ok);
+                d.message = Some(out.message.clone());
+                d.failed_step_id = out.failed_step_id.clone();
+            });
+            let status = if out.ok { "PASS" } else { "FAIL" };
+            let line = format!("{} - {status} - {}", h.port, out.message);
+            if out.ok {
+                logger::info("stager", line);
+            } else {
+                logger::error("stager", line);
+            }
+            // S-5: remember what was pushed to *this* device.
+            if out.ok
+                && let Some(shared) = st.devices.shared(&h.port)
+            {
+                let mut s = shared.lock().unwrap();
+                if let Some(f) = plan.file_for(StepKind::Firm) {
+                    s.pushed_firmware = Some(f);
+                }
+                if let Some(p) = plan.file_for(StepKind::Pers) {
+                    s.pushed_personality = Some(p);
+                }
+            }
+            if h.state() == DeviceState::Staging {
+                st.devices.set_state(&h.port, DeviceState::Ready, None);
+            }
+            results.push((h, out));
+        }
+    }
+    st.emit_devices();
+
+    // P-16: Production Test Screen on every connected device.
+    let prod = commands::get(CommandId::ProductionTest).keys;
+    let all = st.devices.handles();
+    let before: HashMap<String, u64> = all
+        .iter()
+        .map(|h| (h.port.clone(), h.screen_generation()))
+        .collect();
+    for h in &all {
+        let _ = h.write_nowait(prod, KEY_GAP);
+    }
+
+    // P-25: post-run tracker capture.
+    capture_after_run(&st, &all, &before);
+    st.tracker_capture.store(true, Ordering::Relaxed);
+
+    let passed = results.iter().filter(|(_, o)| o.ok).count();
+    tracker.update(true, |v| {
+        v.running = false;
+        v.finished_at = Some(now_ms());
+    });
+    logger::info(
+        "stager",
+        format!("Run finished: {passed}/{} passed", results.len()),
+    );
+    st.cancels.lock().unwrap().clear();
+    st.run_active.store(false, Ordering::SeqCst);
+    st.emit_devices();
+}
+
+/// Wait up to 5 s per device (in parallel) for a *new*, settled screen with an
+/// IMEI, and record it.
+fn capture_after_run(st: &AppState, devices: &[DeviceHandle], before: &HashMap<String, u64>) {
+    let deadline = Instant::now() + TRACKER_POST_RUN_WAIT;
+    let mut pending: Vec<&DeviceHandle> = devices.iter().collect();
+    let mut last_gen: HashMap<String, (u64, Instant)> = HashMap::new();
+    while !pending.is_empty() && Instant::now() < deadline {
+        pending.retain(|h| {
+            let generation = h.screen_generation();
+            if Some(&generation) == before.get(&h.port) {
+                return true; // nothing new yet
+            }
+            let entry = last_gen
+                .entry(h.port.clone())
+                .or_insert((generation, Instant::now()));
+            if entry.0 != generation {
+                *entry = (generation, Instant::now());
+                return true;
+            }
+            if entry.1.elapsed() < TRACKER_SETTLE {
+                return true;
+            }
+            let f = fields::parse(&h.screen_text());
+            if f.imei.is_none() {
+                return true;
+            }
+            st.track_screen(&h.port, &f);
+            false
+        });
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    for h in pending {
+        logger::warn(
+            "tracker",
+            format!(
+                "{}: no IMEI on the post-run screen; tracker row not written",
+                h.port
+            ),
+        );
+    }
+}
+
+/// Abort the whole run (`port = None`) or one device.
+pub fn cancel_run(app: AppHandle, port: Option<String>) -> Result<(), String> {
+    let st = app.state::<AppState>();
+    let cancels = st.cancels.lock().unwrap();
+    if cancels.is_empty() {
+        return Err("No run in progress.".into());
+    }
+    match port {
+        Some(p) => {
+            let c = cancels
+                .get(&p)
+                .ok_or_else(|| format!("{p} is not part of the run"))?;
+            c.store(true, Ordering::Relaxed);
+            logger::warn("stager", format!("{p}: abort requested"));
+        }
+        None => {
+            for c in cancels.values() {
+                c.store(true, Ordering::Relaxed);
+            }
+            logger::warn("stager", "Abort requested for all devices");
+        }
+    }
+    Ok(())
+}

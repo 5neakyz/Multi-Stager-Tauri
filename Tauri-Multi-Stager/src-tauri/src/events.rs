@@ -1,0 +1,28 @@
+//! Event names (Rust → UI). See docs/03-ipc-contract.md.
+//!
+//! `state://*` events always carry the **complete** current value of that slice
+//! of state, so the UI never merges partial updates — it replaces. That keeps
+//! the Svelte mirror trivially consistent with Rust.
+
+use serde::Serialize;
+
+pub const DEVICES: &str = "state://devices";
+pub const RUN: &str = "state://run";
+pub const SETTINGS: &str = "state://settings";
+pub const STEPS: &str = "state://steps";
+pub const PORTS: &str = "state://ports";
+pub const TRACKER: &str = "state://tracker";
+pub const CONNECTING: &str = "state://connecting";
+
+pub const TERMINAL_DATA: &str = "terminal://data";
+pub const TERMINAL_CLEARED: &str = "terminal://cleared";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalChunk<'a> {
+    pub port: &'a str,
+    /// Absolute offset of the first byte (see `device::history`).
+    pub offset: u64,
+    /// Base64 of the raw bytes.
+    pub data: String,
+}

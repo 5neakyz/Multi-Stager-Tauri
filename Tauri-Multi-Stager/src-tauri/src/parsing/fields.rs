@@ -1,0 +1,178 @@
+//! Screen field extraction (doc 02 §9). Regexes are the Python ones, made
+//! case-insensitive with `(?i)` and using ASCII `[0-9]`.
+//!
+//! Deliberate differences from Python (documented in docs/02-rust-core.md):
+//! * GPS accepts both `GPS Fix` (Production Test Screen) **and** `GPSFix`
+//!   (Status screen). Python's `\s+` required a space, so the status screen
+//!   never produced a GPS value — doc 02 flagged this as "verify".
+//! * `fw_version` falls back to the Status screen `Ver : x.y.z` line when no
+//!   `FW Version` line is present.
+//! * `family` (SG14 / MTU4 / ML30…) is read from the `<family> Time` banner.
+
+use std::sync::LazyLock;
+
+use regex::Regex;
+use serde::Serialize;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenFields {
+    pub imei: Option<String>,
+    pub iccid: Option<String>,
+    pub server_ip: Option<String>,
+    pub server_connection: Option<String>,
+    pub gprs: Option<String>,
+    pub gps: Option<String>,
+    pub fw_version: Option<String>,
+    pub family: Option<String>,
+}
+
+macro_rules! re {
+    ($name:ident, $pat:expr) => {
+        static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($pat).unwrap());
+    };
+}
+
+re!(IMEI, r"(?i)\bIMEI\s*[:：]?\s*([0-9]{15,17})");
+re!(ICCID, r"(?i)\bICCID\s*[:：]?\s*([0-9]{18,20})");
+re!(
+    SRVR,
+    r"(?i)\bSRVR\s*[:：]?\s*((?:[0-9]{1,3}\.){3}[0-9]{1,3})(?:\s+(Connected|Not\s+Connected|Trying|Disabled))?"
+);
+re!(
+    GPRS,
+    r"(?i)\bGPRS\s*[:：]?\s*(Connected|Trying|Disabled|Not\s+Connected)"
+);
+re!(GPS, r"(?i)\bGPS\s*(?:Fix)?\s*[:：]?\s*(TRUE|FALSE)\b");
+re!(
+    FW_VERSION,
+    r"(?i)FW\s+Version\s*[:：]?\s*([0-9]+(?:\.[0-9]+)+)"
+);
+re!(
+    STATUS_VER,
+    r"(?im)^[ \t]*Ver\s*[:：]\s*([0-9]+(?:\.[0-9]+)+)"
+);
+re!(FAMILY, r"(?m)^[ \t]*([A-Z]{2,4}[0-9]{1,3})\s+Time\b");
+re!(WS, r"\s+");
+
+fn norm(s: &str) -> String {
+    WS.replace_all(s.trim(), " ").into_owned()
+}
+
+/// Parse one screen of text.
+pub fn parse(text: &str) -> ScreenFields {
+    let cap1 = |re: &Regex| re.captures(text).map(|c| c[1].to_string());
+    let srvr = SRVR.captures(text);
+    ScreenFields {
+        imei: cap1(&IMEI),
+        iccid: cap1(&ICCID),
+        server_ip: srvr.as_ref().map(|c| c[1].to_string()),
+        server_connection: srvr
+            .as_ref()
+            .and_then(|c| c.get(2))
+            .map(|m| title_case(&norm(m.as_str()))),
+        gprs: GPRS.captures(text).map(|c| title_case(&norm(&c[1]))),
+        gps: GPS.captures(text).map(|c| c[1].to_uppercase()),
+        fw_version: cap1(&FW_VERSION).or_else(|| cap1(&STATUS_VER)),
+        family: cap1(&FAMILY),
+    }
+}
+
+/// `connected` → `Connected`, `not connected` → `Not Connected` (units print
+/// title case; keep CSV values stable regardless of regex case-insensitivity).
+fn title_case(s: &str) -> String {
+    s.split(' ')
+        .map(|w| {
+            let mut c = w.chars();
+            match c.next() {
+                Some(f) => f.to_uppercase().collect::<String>() + &c.as_str().to_lowercase(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+impl ScreenFields {
+    /// Merge newer values over older ones (keeps last-known values for the
+    /// device card when the screen changes to e.g. the main menu).
+    /// Returns true if anything changed.
+    pub fn merge_from(&mut self, newer: &ScreenFields) -> bool {
+        let mut changed = false;
+        macro_rules! m {
+            ($f:ident) => {
+                if newer.$f.is_some() && newer.$f != self.$f {
+                    self.$f = newer.$f.clone();
+                    changed = true;
+                }
+            };
+        }
+        m!(imei);
+        m!(iccid);
+        m!(server_ip);
+        m!(server_connection);
+        m!(gprs);
+        m!(gps);
+        m!(fw_version);
+        m!(family);
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Real SG14 status screen capture (playground/info.txt), after the
+    /// actor's normalisation (`\r` → `\n`).
+    const SG14_STATUS: &str = "SG14 Time\t:16/07/24,13:46:49 \tUptime: 00.03:07:27\n\n\
+IMEI\t\t:867624064221780\tQuectel EC25: EC25EFAR08A04M4G\n\n\
+Ver\t\t:24.1.1.1\tcrc 0x8040 size:791588\n\n\
+Sig Q\t\t:18 = 58 Percent \n\nGPRS\t\t:Connected  \n\n\
+IP\t\t:10.24.10.18\n\nIMSI\t\t:204047180211499\n\n\
+ICCID\t\t:89314404001316738334\n\n\
+SRVR\t\t:172.17.168.157\t\tConnected\t5432\n\n\
+GPSFix\t\t:TRUE FC 5  \tCh1 'Camera'\t:Low      (DPD)\n\n";
+
+    #[test]
+    fn parses_real_status_screen() {
+        let f = parse(SG14_STATUS);
+        assert_eq!(f.imei.as_deref(), Some("867624064221780"));
+        assert_eq!(f.iccid.as_deref(), Some("89314404001316738334"));
+        assert_eq!(f.server_ip.as_deref(), Some("172.17.168.157"));
+        assert_eq!(f.server_connection.as_deref(), Some("Connected"));
+        assert_eq!(f.gprs.as_deref(), Some("Connected"));
+        assert_eq!(f.gps.as_deref(), Some("TRUE"));
+        assert_eq!(f.fw_version.as_deref(), Some("24.1.1.1"));
+        assert_eq!(f.family.as_deref(), Some("SG14"));
+    }
+
+    #[test]
+    fn parses_tracker_test_screen_format() {
+        // Same screen shape the Python tracker tests use.
+        let text = "Production Test Screen\nIMEI: 123456789012345\nICCID: 123456789012345678\n\
+SRVR: 192.0.2.1 Not  Connected\nGPRS: Trying\nGPS Fix: FALSE\nFW Version: 3.90.2\n";
+        let f = parse(text);
+        assert_eq!(f.imei.as_deref(), Some("123456789012345"));
+        assert_eq!(f.server_connection.as_deref(), Some("Not Connected"));
+        assert_eq!(f.gprs.as_deref(), Some("Trying"));
+        assert_eq!(f.gps.as_deref(), Some("FALSE"));
+        assert_eq!(f.fw_version.as_deref(), Some("3.90.2"));
+    }
+
+    #[test]
+    fn main_menu_has_no_fields() {
+        let f = parse("\t\t\tMain Menu\n\n 1 - Debugs\n f - Production Test Screen\n");
+        assert_eq!(f, ScreenFields::default());
+    }
+
+    #[test]
+    fn merge_keeps_last_known() {
+        let mut a = parse("IMEI: 123456789012345\nGPRS: Trying");
+        let changed = a.merge_from(&parse("GPRS: Connected"));
+        assert!(changed);
+        assert_eq!(a.imei.as_deref(), Some("123456789012345"));
+        assert_eq!(a.gprs.as_deref(), Some("Connected"));
+        assert!(!a.merge_from(&ScreenFields::default()));
+    }
+}
