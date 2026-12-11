@@ -2,8 +2,13 @@
 //! live `log://entry` event.
 //!
 //! Replaces the Python setup where the Logs tab re-read the whole log file every
-//! 250 ms (U-3) and the log was truncated on every launch (L-1). The previous
-//! session's file is kept as `multi-stager.log.1`.
+//! 250 ms (U-3) and the log was truncated on every launch (L-1).
+//!
+//! **Bounded on disk**: the file rotates on every launch *and* whenever it
+//! reaches [`MAX_LOG_BYTES`] (an app left open for days, keystroke logging):
+//! `multi-stager.log` → `.log.1` → `.log.2`, oldest dropped. At most
+//! `(LOG_BACKUPS + 1) × MAX_LOG_BYTES` (15 MiB) is ever kept. In memory the
+//! Logs view keeps the last [`CAPACITY`] entries.
 //!
 //! The buffer lives in Rust, so the Logs view can be closed and reopened (tab
 //! switch) without losing anything: it re-reads [`recent`] on mount.
@@ -19,6 +24,10 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 const CAPACITY: usize = 5000;
+/// Rotate the log file when it reaches this size.
+pub const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+/// Rotated files kept (`.log.1` … `.log.N`).
+pub const LOG_BACKUPS: usize = 2;
 pub const EVENT_ENTRY: &str = "log://entry";
 pub const EVENT_CLEARED: &str = "log://cleared";
 
@@ -45,7 +54,8 @@ pub struct LogEntry {
 
 struct Logger {
     buffer: Mutex<VecDeque<LogEntry>>,
-    file: Mutex<Option<File>>,
+    /// Open file and the bytes written to it so far.
+    file: Mutex<Option<(File, u64)>>,
     path: Mutex<Option<PathBuf>>,
     app: OnceLock<AppHandle>,
     seq: AtomicU64,
@@ -69,16 +79,37 @@ pub fn init(app: AppHandle, log_path: &Path) {
     if let Some(dir) = log_path.parent() {
         let _ = fs::create_dir_all(dir);
     }
-    if log_path.exists() {
-        let _ = fs::rename(log_path, log_path.with_extension("log.1"));
-    }
-    *l.file.lock().unwrap() = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_path)
-        .ok();
+    // Keep the previous session's log as `.log.1`.
+    *l.file.lock().unwrap() = rotate_and_open(log_path);
     *l.path.lock().unwrap() = Some(log_path.to_path_buf());
     let _ = l.app.set(app);
+}
+
+/// `path.N` for a rotated file (`multi-stager.log.1`).
+fn backup(path: &Path, n: usize) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(format!(".{n}"));
+    PathBuf::from(s)
+}
+
+/// Shift `.log` → `.log.1` → … → `.log.N` (dropping the oldest) and open a
+/// fresh `.log`.
+fn rotate_and_open(path: &Path) -> Option<(File, u64)> {
+    if path.exists() {
+        let _ = fs::remove_file(backup(path, LOG_BACKUPS));
+        for n in (1..LOG_BACKUPS).rev() {
+            let _ = fs::rename(backup(path, n), backup(path, n + 1));
+        }
+        let _ = fs::rename(path, backup(path, 1));
+    }
+    // Append mode so `clear` (set_len(0)) keeps writing from the start.
+    let f = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()?;
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0); // >0 only if a rename failed
+    Some((f, len))
 }
 
 pub fn log(level: Level, source: &str, message: impl Into<String>) {
@@ -91,15 +122,26 @@ pub fn log(level: Level, source: &str, message: impl Into<String>) {
         source: source.to_string(),
         message: message.into(),
     };
-    if let Some(f) = l.file.lock().unwrap().as_mut() {
-        let _ = writeln!(
-            f,
-            "{} {:5} [{}] {}",
-            now.format("%Y-%m-%d %H:%M:%S%.3f"),
-            format!("{:?}", entry.level).to_uppercase(),
-            entry.source,
-            entry.message
-        );
+    {
+        let mut file = l.file.lock().unwrap();
+        if file.as_ref().is_some_and(|(_, n)| *n >= MAX_LOG_BYTES)
+            && let Some(path) = l.path.lock().unwrap().clone()
+        {
+            *file = None; // close before renaming (Windows)
+            *file = rotate_and_open(&path);
+        }
+        if let Some((f, n)) = file.as_mut() {
+            let line = format!(
+                "{} {:5} [{}] {}\n",
+                now.format("%Y-%m-%d %H:%M:%S%.3f"),
+                format!("{:?}", entry.level).to_uppercase(),
+                entry.source,
+                entry.message
+            );
+            if f.write_all(line.as_bytes()).is_ok() {
+                *n += line.len() as u64;
+            }
+        }
     }
     {
         let mut b = l.buffer.lock().unwrap();
@@ -138,10 +180,33 @@ pub fn path() -> Option<PathBuf> {
 pub fn clear() {
     let l = logger();
     l.buffer.lock().unwrap().clear();
-    if let Some(f) = l.file.lock().unwrap().as_mut() {
-        let _ = f.set_len(0);
+    if let Some((f, n)) = l.file.lock().unwrap().as_mut()
+        && f.set_len(0).is_ok()
+    {
+        *n = 0;
     }
     if let Some(app) = l.app.get() {
         let _ = app.emit(EVENT_CLEARED, ());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotation_keeps_at_most_n_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("multi-stager.log");
+        for i in 0..5 {
+            let (mut f, n) = rotate_and_open(&log).unwrap();
+            assert_eq!(n, 0);
+            writeln!(f, "session {i}").unwrap();
+        }
+        let read = |p: PathBuf| fs::read_to_string(p).unwrap();
+        assert_eq!(read(log.clone()), "session 4\n");
+        assert_eq!(read(backup(&log, 1)), "session 3\n");
+        assert_eq!(read(backup(&log, 2)), "session 2\n");
+        assert!(!backup(&log, 3).exists());
     }
 }

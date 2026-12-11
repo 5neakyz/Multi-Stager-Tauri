@@ -58,8 +58,24 @@ Suggested git step after a release: commit, then `git tag v<version>`.
 
 ## App icon
 
-`static/MultiUnits.ico` (stacked units, "MULTI ML"): hand-drawn frames from
-16 to 256 px, used as-is for `src-tauri/icons/icon.ico` (exe, installer,
-taskbar). The other platform icons were generated from the same artwork
-(`static/test1.png`) with `npx tauri icon`; `static/favicon.png` is its
-32 px frame.
+The ML unit from `static/mlunitblack.png`, redrawn as clean vector shapes by
+`scripts/make-icon.py` (the original is 256 px pixel art with 1 px aliased
+outlines: jagged when large, a grey smudge when small).
+
+- Same geometry as the original (coordinates taken from its pixels), body a
+  little lighter so it stands out on a dark taskbar.
+- Each size is rendered at 8× and downsampled (anti-aliased, crisp edges).
+- Below 64 px a simplified drawing is used — no mounting ears, clips, label or
+  connector details — so the unit fills the icon instead of turning to blobs.
+
+Regenerate after changing the drawing:
+
+```bash
+python scripts/make-icon.py
+```
+
+It writes `static/app-icon.png` (1024), `static/app-icon.ico` and
+`static/favicon.png`, runs `npx tauri icon` for the full platform set, then
+replaces `icon.ico` and the small PNGs in `src-tauri/icons` with its own
+per-size renders (Tauri would only shrink the 1024 render) and removes the
+android/ios folders. `icon.ico` holds 16–256 px frames, each its own render.

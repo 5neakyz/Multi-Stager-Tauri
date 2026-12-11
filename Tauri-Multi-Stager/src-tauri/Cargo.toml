@@ -1,6 +1,6 @@
 [package]
 name = "tauri-multi-stager"
-version = "1.0.0"
+version = "1.0.1"
 description = "Multi-Stager: stage multiple ML telematics units over serial (XMODEM-1K)"
 authors = ["5neakyz"]
 edition = "2024"

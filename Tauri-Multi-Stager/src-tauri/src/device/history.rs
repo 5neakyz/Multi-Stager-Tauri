@@ -120,7 +120,10 @@ mod tests {
         assert_eq!(f.apply(b"\x1b["), b"\x1b[");
         assert_eq!(f.apply(b"2J!"), b"2J\x1b[H\x1b[3J!");
         // other sequences untouched; ESC ESC [2J still matches
-        assert_eq!(f.apply(b"\x1b[2K\x1b\x1b[2J"), b"\x1b[2K\x1b\x1b[2J\x1b[H\x1b[3J");
+        assert_eq!(
+            f.apply(b"\x1b[2K\x1b\x1b[2J"),
+            b"\x1b[2K\x1b\x1b[2J\x1b[H\x1b[3J"
+        );
     }
 
     #[test]

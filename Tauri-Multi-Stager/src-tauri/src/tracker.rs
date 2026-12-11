@@ -12,6 +12,13 @@
 //!
 //! Fix S-5: the Firmware/Personality columns come from what was pushed to
 //! *that device* in a successful run (passed in by the caller), not a global set.
+//!
+//! **Bounded size**: every update reads and rewrites the whole file, and the
+//! Tracker view shows every row, so the live file must not grow forever. When
+//! it passes [`MAX_ROWS`] the oldest rows are moved (never deleted) to
+//! `<name>_archive_<YYYYMMDD-HHMMSS>.csv` beside it, same header, leaving
+//! [`KEEP_ROWS`]. A unit whose row was archived gets a new row if it is seen
+//! again.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -34,6 +41,10 @@ pub const HEADER: [&str; 9] = [
 ];
 
 pub const NA: &str = "N/A";
+/// Archive the oldest rows once the live file has more than this many.
+pub const MAX_ROWS: usize = 5000;
+/// Rows left in the live file after archiving (headroom so archiving is rare).
+pub const KEEP_ROWS: usize = 4000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -182,6 +193,9 @@ impl Tracker {
         let mut rows = read_records(&path)?;
         let changed = upsert(&mut rows, row);
         if changed {
+            if rows.len() > MAX_ROWS {
+                archive_oldest(&path, &mut rows, KEEP_ROWS)?;
+            }
             write_records(&path, &rows)?;
         }
         Ok(changed)
@@ -207,6 +221,39 @@ impl Tracker {
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
+}
+
+/// `tracker_log.csv` → `tracker_log_archive_20261211-193000.csv` (same folder).
+fn archive_path(path: &Path) -> PathBuf {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("tracker_log");
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let mut p = path.with_file_name(format!("{stem}_archive_{stamp}.csv"));
+    let mut n = 2;
+    while p.exists() {
+        p = path.with_file_name(format!("{stem}_archive_{stamp}_{n}.csv"));
+        n += 1;
+    }
+    p
+}
+
+/// Move all but the newest `keep` rows into a new archive file.
+fn archive_oldest(path: &Path, rows: &mut Vec<Vec<String>>, keep: usize) -> Result<(), String> {
+    let n = rows.len().saturating_sub(keep);
+    if n == 0 {
+        return Ok(());
+    }
+    let dest = archive_path(path);
+    // Write the archive first: if that fails the live file is left untouched.
+    write_records(&dest, &rows[..n])?;
+    rows.drain(..n);
+    crate::logger::info(
+        "tracker",
+        format!("{n} oldest rows archived to {}", dest.display()),
+    );
+    Ok(())
 }
 
 /// Data rows (header skipped).
@@ -406,6 +453,38 @@ SRVR: {ip} {conn}\nGPRS: {gprs}\nGPS Fix: {gps}\n"
         assert_eq!(
             rows[1][0], "t3",
             "latest kept, not overwritten (no qualifying change)"
+        );
+    }
+
+    #[test]
+    fn oldest_rows_are_archived_past_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tracker_log.csv");
+        let mk = |i: usize| {
+            let mut r = vec![NA.to_string(); 9];
+            r[1] = format!("{i:015}");
+            r
+        };
+        let mut rows: Vec<Vec<String>> = (0..10).map(mk).collect();
+        archive_oldest(&path, &mut rows, 4).unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0][1], format!("{:015}", 6)); // newest kept
+        let archives: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().contains("_archive_"))
+            .collect();
+        assert_eq!(archives.len(), 1);
+        let archived = read_records(&archives[0]).unwrap();
+        assert_eq!(archived.len(), 6);
+        assert_eq!(archived[0][1], format!("{:015}", 0));
+        // A second archive in the same second gets a distinct name.
+        let mut more: Vec<Vec<String>> = (0..3).map(mk).collect();
+        archive_oldest(&path, &mut more, 1).unwrap();
+        assert_eq!(
+            fs::read_dir(dir.path()).unwrap().count(),
+            2,
+            "two archive files, live file not written here"
         );
     }
 

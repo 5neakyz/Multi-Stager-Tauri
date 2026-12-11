@@ -109,6 +109,20 @@ ported as Rust tests (plus header and dedupe tests). Continuous capture: every
 *settled* screen with an IMEI goes through the upsert rules (identical
 consecutive screens are skipped before touching the file).
 
+**Size cap**: each update rewrites the whole file and the Tracker view lists
+every row, so when the file passes `MAX_ROWS` (5,000) the oldest rows are
+moved (not deleted) to `<name>_archive_<YYYYMMDD-HHMMSS>.csv` in the same
+folder, leaving `KEEP_ROWS` (4,000). The archive is written first; if that
+fails the live file is untouched. A unit whose row was archived gets a fresh
+row if seen again.
+
+## logger.rs
+
+Ring buffer (5,000 entries) + file + `log://entry`. The file rotates on every
+launch and whenever it reaches `MAX_LOG_BYTES` (5 MiB) — keystroke logging in
+an app left open for days would otherwise grow it without limit:
+`.log` → `.log.1` → `.log.2`, oldest dropped (`LOG_BACKUPS` = 2).
+
 ## settings.rs
 
 `Settings` is persisted to `settings.json`. Built-in steps (cert, firm, pers,
@@ -130,7 +144,7 @@ expected firmware version, or personality server IPs + `PersonalityVer` (N-8).
 | FW version | `FW Version` only | falls back to status `Ver :` | card shows FW from Status screen too |
 | Alive check | stale "Main Menu" could pass | screen cleared before each ESC | correctness |
 | Input during run | sent to all devices | not sent to staging devices | Esc cancels ML30 install |
-| Log | truncated each launch, re-read every 250 ms | rotated, streamed as events | L-1, U-3 |
+| Log | truncated each launch, re-read every 250 ms | rotated per launch and at 5 MiB (2 backups), streamed as events | L-1, U-3 |
 | Files location | next to the exe | app data dir (tracker path configurable) | L-2 |
 
 ## Tests

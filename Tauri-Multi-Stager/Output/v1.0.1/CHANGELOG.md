@@ -11,6 +11,18 @@ turns them into a dated release section. This file is also shown in the app
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-11
+
+### Changed
+- New, crisp app icon: the ML unit redrawn as clean artwork, with a simplified
+  version for small sizes (taskbar, title bar).
+
+### Fixed
+- The log file can no longer grow without limit: it rotates at 5 MiB, keeping
+  two older files (15 MiB at most).
+- The tracker CSV stays a manageable size: past 5,000 units the oldest rows
+  are moved to a dated `tracker_log_archive_….csv` beside it (nothing is deleted).
+
 ## [1.0.0] - 2026-12-11
 
 First release of the Tauri desktop app, replacing the Python Multi-ML 1.0 tool.

@@ -97,8 +97,11 @@ Other threads talk to a device through `DeviceHandle`:
 | What | Where | Written |
 |---|---|---|
 | Settings + step list (+ selected ports, theme, active view…) | `<app data>/settings.json` | every change (write-then-rename) |
-| Log | `<app data>/multi-stager.log` (previous run → `.log.1`) | every line |
-| Tracker | `<app data>/tracker_log.csv` or a chosen path | every qualifying upsert |
+| Log | `<app data>/multi-stager.log`, rotated each launch and at 5 MiB → `.log.1` → `.log.2` (max 15 MiB total) | every line |
+| Tracker | `<app data>/tracker_log.csv` or a chosen path; past 5,000 rows the oldest move to `tracker_log_archive_<stamp>.csv` (4,000 kept) | every qualifying upsert |
+
+Everything else is bounded in memory: terminal history 512 KiB per device,
+log buffer 5,000 entries (Logs view renders the last 2,000).
 
 `<app data>` on Windows is `%APPDATA%\com.sneak.tauri-multi-stager`.
 Settings → *Open data folder* opens it.

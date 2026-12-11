@@ -58,7 +58,7 @@ function addChangelogSection(v) {
   let s = read('CHANGELOG.md');
   if (changelogHas(v)) return;
   // Whatever was collected under [Unreleased] becomes this release.
-  s = s.replace(/^## \[Unreleased\]\s*\n/m, `## [Unreleased]\n\n## [${v}] - ${today}\n`);
+  s = s.replace(/^## \[Unreleased\]\s*\n/m, `## [Unreleased]\n\n## [${v}] - ${today}\n\n`);
   write('CHANGELOG.md', s);
 }
 
