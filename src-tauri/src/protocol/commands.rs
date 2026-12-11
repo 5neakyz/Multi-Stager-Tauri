@@ -173,6 +173,15 @@ pub const COMMANDS: &[CommandDef] = &[
     },
 ];
 
+/// Maintenance commands that can run on every unit after the file steps
+/// (Setup → "After staging"), in this order.
+pub const POST_STAGING: &[CommandId] = &[
+    CommandId::ResetBluetoothName,
+    CommandId::EraseReports,
+    CommandId::EraseDatastore,
+    CommandId::EraseDebugs,
+];
+
 pub fn get(id: CommandId) -> &'static CommandDef {
     COMMANDS
         .iter()
@@ -233,6 +242,15 @@ mod tests {
     #[test]
     fn system_info_has_no_stray_space() {
         assert_eq!(get(CommandId::SystemInfo).keys, &[0x1B, b'g']);
+    }
+
+    #[test]
+    fn post_staging_keys_match_spec() {
+        let keys = |id| describe_keys(get(id).keys);
+        assert_eq!(keys(CommandId::ResetBluetoothName), "ESC 9 d w b ^A");
+        assert_eq!(keys(CommandId::EraseReports), "ESC 9 i y");
+        assert_eq!(keys(CommandId::EraseDatastore), "ESC 9 j y");
+        assert_eq!(keys(CommandId::EraseDebugs), "ESC 9 k b");
     }
 
     #[test]

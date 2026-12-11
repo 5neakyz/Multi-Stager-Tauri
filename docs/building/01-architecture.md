@@ -67,7 +67,7 @@ correct behaviour.
 | Tauri main / IPC | — | app | command handlers (all short) |
 | `device-COMx` actor | 1 per open port | connect → disconnect | owns the port; read → history/screen → events; XMODEM push |
 | connect / probe worker | 1 per click (+1 per device while probing) | seconds | open ports, alive checks |
-| `run-N` coordinator | 1 per run | run | spawns device workers, post-run ESC f + tracker capture |
+| `run-N` coordinator | 1 per run | run | spawns device workers, post-run screen (ESC f by default) + tracker capture |
 | run device worker | 1 per target device | run | `staging::runner::stage_device` |
 
 No thread touches the UI; everything reaches the webview through `emit`.
@@ -87,7 +87,7 @@ Other threads talk to a device through `DeviceHandle`:
 | Call | Blocking? | Used by |
 |---|---|---|
 | `write(bytes, gap)` | waits for the write | runner (erase, Ctrl X), alive check |
-| `write_nowait(bytes, gap)` | no | keyboard, quick/maintenance commands, post-run ESC f |
+| `write_nowait(bytes, gap)` | no | keyboard, quick/maintenance commands, post-run screen |
 | `push(data, cancel, progress)` | until transfer ends | runner |
 | `is_alive(cancel)` | ≤ 2.5 s | connect, runner |
 | `screen_text()` / `screen_contains()` | lock only | runner, tracker |
@@ -97,14 +97,20 @@ Other threads talk to a device through `DeviceHandle`:
 | What | Where | Written |
 |---|---|---|
 | Settings + step list (+ selected ports, theme, active view…) | `<app data>/settings.json` | every change (write-then-rename) |
-| Log | `<app data>/multi-stager.log`, rotated each launch and at 5 MiB → `.log.1` → `.log.2` (max 15 MiB total) | every line |
+| Log | `<log folder>/multi-stager.log`, rotated each launch and at 5 MiB → `.log.1` → `.log.2` (max 15 MiB total) | every line |
 | Tracker | `<app data>/tracker_log.csv` or a chosen path; past 5,000 rows the oldest move to `tracker_log_archive_<stamp>.csv` (4,000 kept) | every qualifying upsert |
 
 Everything else is bounded in memory: terminal history 512 KiB per device,
 log buffer 5,000 entries (Logs view renders the last 2,000).
 
-`<app data>` on Windows is `%APPDATA%\com.sneak.tauri-multi-stager`.
+`<app data>` on Windows is `%APPDATA%\com.sneak.tauri-multi-stager` (per user).
 Settings → *Open data folder* opens it.
+
+`<log folder>` defaults to `C:\ProgramData\Multi-Stager\logs`, shared by every
+Windows user of the PC; Settings → *Log file* can move it. When the app creates
+that folder it grants `BUILTIN\Users` Modify (`icacls … (OI)(CI)M`), because
+ProgramData files are otherwise read-only to everyone but their creator. If the
+log can't be opened at launch, it falls back to `<app data>`.
 
 ## Safety rules carried over or added
 

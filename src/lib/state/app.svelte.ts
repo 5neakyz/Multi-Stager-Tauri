@@ -16,6 +16,7 @@ import type {
   CommandView,
   DeviceView,
   LogEntry,
+  PathsView,
   PortInfo,
   RunView,
   Settings,
@@ -57,6 +58,10 @@ export async function initApp() {
     listen<PortInfo[]>('state://ports', (e) => (app.ports = e.payload)),
     listen<DeviceView[]>('state://devices', (e) => (app.devices = e.payload)),
     listen<boolean>('state://connecting', (e) => (app.connecting = e.payload)),
+    listen<PathsView>('state://paths', (e) => {
+      app.logPath = e.payload.logPath;
+      app.trackerPath = e.payload.trackerPath;
+    }),
     listen<RunView | null>('state://run', (e) => (app.run = e.payload)),
     listen<TrackerRow[]>('state://tracker', (e) => {
       app.tracker = e.payload;

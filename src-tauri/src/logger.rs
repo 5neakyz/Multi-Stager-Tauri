@@ -24,6 +24,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 const CAPACITY: usize = 5000;
+/// Log file name inside the log folder.
+pub const FILE_NAME: &str = "multi-stager.log";
 /// Rotate the log file when it reaches this size.
 pub const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 /// Rotated files kept (`.log.1` … `.log.N`).
@@ -73,16 +75,36 @@ fn logger() -> &'static Logger {
     })
 }
 
-/// Open the log file (rotating the previous session's) and attach the app handle.
-pub fn init(app: AppHandle, log_path: &Path) {
+/// Open the log file (rotating the previous session's) and attach the app
+/// handle. Returns false if the file could not be opened.
+pub fn init(app: AppHandle, log_path: &Path) -> bool {
     let l = logger();
     if let Some(dir) = log_path.parent() {
         let _ = fs::create_dir_all(dir);
     }
     // Keep the previous session's log as `.log.1`.
-    *l.file.lock().unwrap() = rotate_and_open(log_path);
+    let file = rotate_and_open(log_path);
+    let opened = file.is_some();
+    *l.file.lock().unwrap() = file;
     *l.path.lock().unwrap() = Some(log_path.to_path_buf());
     let _ = l.app.set(app);
+    opened
+}
+
+/// Move logging to a new file (Settings → Log folder). The old file is closed;
+/// on failure the current file is kept.
+pub fn set_path(log_path: &Path) -> Result<(), String> {
+    if let Some(dir) = log_path.parent() {
+        fs::create_dir_all(dir)
+            .map_err(|e| format!("Cannot create log folder {}: {e}", dir.display()))?;
+    }
+    let l = logger();
+    let mut file = l.file.lock().unwrap();
+    let opened = rotate_and_open(log_path)
+        .ok_or_else(|| format!("Cannot open log file {}", log_path.display()))?;
+    *file = Some(opened);
+    *l.path.lock().unwrap() = Some(log_path.to_path_buf());
+    Ok(())
 }
 
 /// `path.N` for a rotated file (`multi-stager.log.1`).

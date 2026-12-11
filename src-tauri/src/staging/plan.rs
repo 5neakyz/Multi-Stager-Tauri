@@ -5,6 +5,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::protocol::commands::CommandId;
 use crate::settings::{Settings, StepKind};
 
 #[derive(Debug, Clone)]
@@ -21,6 +22,8 @@ pub struct Plan {
     pub steps: Vec<PlannedStep>,
     /// Erase config once before the first firmware/personality step (P-8).
     pub erase_before_firm_or_pers: bool,
+    /// Maintenance commands run after the file steps, in order.
+    pub post_staging: Vec<CommandId>,
 }
 
 impl Plan {
@@ -39,8 +42,10 @@ impl Plan {
 
 pub fn build(settings: &Settings) -> Result<Plan, String> {
     let enabled: Vec<_> = settings.steps.iter().filter(|s| s.enabled).collect();
-    if enabled.is_empty() {
-        return Err("No steps enabled — tick at least one file in Setup.".into());
+    if enabled.is_empty() && settings.post_staging.is_empty() {
+        return Err(
+            "Nothing to run — tick at least one file or after-staging task in Setup.".into(),
+        );
     }
     let mut steps = Vec::new();
     for s in enabled {
@@ -71,6 +76,7 @@ pub fn build(settings: &Settings) -> Result<Plan, String> {
     Ok(Plan {
         steps,
         erase_before_firm_or_pers: settings.erase_before_firm_or_pers,
+        post_staging: settings.post_staging.clone(),
     })
 }
 
@@ -81,7 +87,7 @@ mod tests {
     #[test]
     fn rejects_empty_and_missing() {
         let mut s = Settings::default();
-        assert!(build(&s).unwrap_err().contains("No steps enabled"));
+        assert!(build(&s).unwrap_err().contains("Nothing to run"));
         s.steps[1].enabled = true;
         assert!(
             build(&s)
@@ -90,6 +96,17 @@ mod tests {
         );
         s.steps[1].path = Some("Z:/nope/fw.bin".into());
         assert!(build(&s).unwrap_err().contains("File not found"));
+    }
+
+    #[test]
+    fn after_staging_tasks_alone_are_a_valid_plan() {
+        let s = Settings {
+            post_staging: vec![CommandId::EraseReports],
+            ..Settings::default()
+        };
+        let p = build(&s).unwrap();
+        assert!(p.steps.is_empty());
+        assert_eq!(p.post_staging, vec![CommandId::EraseReports]);
     }
 
     #[test]

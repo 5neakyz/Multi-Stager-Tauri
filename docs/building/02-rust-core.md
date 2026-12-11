@@ -9,7 +9,7 @@ lib.rs          builder, plugins (single-instance, dialog, opener), setup, exit 
 state.rs        AppState, AppSnapshot, emitters, tracker hook, actor callbacks
 commands.rs     IPC commands (thin)
 connection.rs   connect (reconcile) / probe / disconnect
-run.rs          run coordinator, post-run ESC f + tracker capture, cancel
+run.rs          run coordinator, post-run screen + tracker capture, cancel
 events.rs       event names + TerminalChunk payload
 settings.rs     persisted Settings, Step list, StepView (file info)
 logger.rs       ring buffer + file + log://entry
@@ -90,16 +90,20 @@ staging/        plan · runner · progress
 - `plan.rs` — enabled steps in display order; each must have an existing,
   non-empty file. Files are read once and shared (`Arc<Vec<u8>>`).
 - `runner.rs` — per device:
-  erase-once rule → alive → push → install checker → responsive.
+  erase-once rule → alive → push → install checker → responsive; then the
+  after-staging tasks (Reset BT name, erase reports / datastore / debugs —
+  `commands::POST_STAGING` order): responsive → keys → settle, and one final
+  responsive check.
   Install checker fix (D-3): 30 s **deadline**, always sleeps 500 ms between
   polls, sends `Ctrl X` **once**. All waits honour the device's cancel flag.
 - `progress.rs` — `RunView` + `RunTracker` (≤10 Hz throttle; phase changes
   and results are always emitted). The last run is kept after it finishes.
 - `run.rs` — targets = devices in `Ready` (others listed as *skipped*, N-2);
   one thread per device (S-7); after all finish: record pushed files **per
-  device** (S-5), set back to Ready, send `ESC f` to every connected device,
-  wait ≤5 s per device for a new settled screen with an IMEI → tracker, then
-  enable continuous capture.
+  device** (S-5), set back to Ready, send the chosen after-run screen (`ESC f` by default;
+  `ESC 4`, `ESC g` or none) to every connected device, wait ≤5 s per device
+  for a new settled screen with an IMEI → tracker (skipped when no screen is
+  sent), then enable continuous capture.
 
 ## tracker.rs
 

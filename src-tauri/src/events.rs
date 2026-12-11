@@ -13,6 +13,8 @@ pub const STEPS: &str = "state://steps";
 pub const PORTS: &str = "state://ports";
 pub const TRACKER: &str = "state://tracker";
 pub const CONNECTING: &str = "state://connecting";
+/// `{ logPath, trackerPath }` after either file moves.
+pub const PATHS: &str = "state://paths";
 
 pub const TERMINAL_DATA: &str = "terminal://data";
 pub const TERMINAL_CLEARED: &str = "terminal://cleared";

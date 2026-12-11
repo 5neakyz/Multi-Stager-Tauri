@@ -7,8 +7,10 @@
 //!   spawn one thread per target → runner::stage_device
 //!   join all
 //!   record per-device pushed files (S-5), log results
-//!   send ESC f to every connected device       (Production Test Screen)
+//!   send the chosen after-run screen to every connected device
+//!     (Production Test ESC f by default; Status ESC 4, Sys Info ESC g, or none)
 //!   tracker: wait ≤5 s per device for a settled screen with an IMEI
+//!     (skipped when no screen is sent)
 //!   enable continuous tracker capture
 //! ```
 
@@ -23,7 +25,7 @@ use crate::device::{DeviceHandle, DeviceState};
 use crate::events;
 use crate::logger;
 use crate::parsing::fields;
-use crate::protocol::commands::{self, CommandId};
+use crate::protocol::commands;
 use crate::protocol::timing::{KEY_GAP, TRACKER_POST_RUN_WAIT, TRACKER_SETTLE};
 use crate::settings::StepKind;
 use crate::staging::plan::{self, Plan};
@@ -89,6 +91,7 @@ pub fn start_run(app: AppHandle) -> Result<u64, String> {
                 ok: None,
                 message: None,
                 failed_step_id: None,
+                action: None,
             })
             .collect(),
         skipped: skipped.iter().map(|h| h.port.clone()).collect(),
@@ -117,10 +120,11 @@ pub fn start_run(app: AppHandle) -> Result<u64, String> {
         "stager",
         format!(
             "Run #{id}: {} step(s) [{}] on {} device(s){}",
-            plan.steps.len(),
+            plan.steps.len() + plan.post_staging.len(),
             plan.steps
                 .iter()
                 .map(|s| s.label.as_str())
+                .chain(plan.post_staging.iter().map(|&c| commands::get(c).label),)
                 .collect::<Vec<_>>()
                 .join(" → "),
             targets.len(),
@@ -186,6 +190,7 @@ fn coordinate(
                 d.ok = Some(out.ok);
                 d.message = Some(out.message.clone());
                 d.failed_step_id = out.failed_step_id.clone();
+                d.action = None;
             });
             let status = if out.ok { "PASS" } else { "FAIL" };
             let line = format!("{} - {status} - {}", h.port, out.message);
@@ -214,19 +219,27 @@ fn coordinate(
     }
     st.emit_devices();
 
-    // P-16: Production Test Screen on every connected device.
-    let prod = commands::get(CommandId::ProductionTest).keys;
+    // P-16: the chosen screen (Production Test by default) on every connected
+    // device, then P-25: post-run tracker capture from that screen.
+    let screen = st.settings.lock().unwrap().after_run_screen;
     let all = st.devices.handles();
-    let before: HashMap<String, u64> = all
-        .iter()
-        .map(|h| (h.port.clone(), h.screen_generation()))
-        .collect();
-    for h in &all {
-        let _ = h.write_nowait(prod, KEY_GAP);
+    match screen.command() {
+        Some(id) => {
+            let keys = commands::get(id).keys;
+            let before: HashMap<String, u64> = all
+                .iter()
+                .map(|h| (h.port.clone(), h.screen_generation()))
+                .collect();
+            for h in &all {
+                let _ = h.write_nowait(keys, KEY_GAP);
+            }
+            capture_after_run(&st, &all, &before);
+        }
+        None => logger::info(
+            "tracker",
+            "No after-run screen set; tracker rows are written the next time a unit shows its IMEI",
+        ),
     }
-
-    // P-25: post-run tracker capture.
-    capture_after_run(&st, &all, &before);
     st.tracker_capture.store(true, Ordering::Relaxed);
 
     let passed = results.iter().filter(|(_, o)| o.ok).count();

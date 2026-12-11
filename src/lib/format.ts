@@ -28,6 +28,7 @@ export const phaseLabel: Record<Phase, string> = {
   installing: 'Installing…',
   awaitingResponsive: 'Waiting for unit',
   stepDone: 'Step done',
+  postStaging: 'Running',
   passed: 'Passed',
   failed: 'Failed',
   cancelled: 'Cancelled',

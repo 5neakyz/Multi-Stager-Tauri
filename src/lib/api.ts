@@ -52,6 +52,8 @@ export const api = {
   exportTracker: () => call<void>('export_tracker'),
   chooseTrackerLocation: () => call<void>('choose_tracker_location'),
   resetTrackerLocation: () => call<void>('reset_tracker_location'),
+  chooseLogFolder: () => call<void>('choose_log_folder'),
+  resetLogFolder: () => call<void>('reset_log_folder'),
 
   openPath: (which: 'data' | 'log' | 'tracker') => call<void>('open_path', { which }),
   revealPath: (which: 'data' | 'log' | 'tracker') => call<void>('reveal_path', { which }),

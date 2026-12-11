@@ -22,12 +22,13 @@ with a plain string message.
 | `add_custom_step` | – | `string` (id) | |
 | `set_step_path` | `id, path: string \| null` | – | Setting a path enables the step. |
 | `pick_step_file` | `id` | – | Native picker in Rust; result arrives as `state://steps`. |
-| `update_settings` | `patch: SettingsPatch` | – | theme, viewMode, activeView, activeDevice, broadcast, eraseBeforeFirmOrPers, simulatorEnabled, simulatorCount |
+| `update_settings` | `patch: SettingsPatch` | – | theme, viewMode, activeView, activeDevice, broadcast, eraseBeforeFirmOrPers, postStaging, afterRunScreen, simulatorEnabled, simulatorCount |
 | `start_run` | – | `number` (run id) | Validates plan, runs on Ready devices. |
 | `cancel_run` | `port?: string` | – | All devices when omitted. |
 | `clear_tracker` | – | – | |
 | `export_tracker` | – | – | Save dialog in Rust. |
 | `choose_tracker_location` / `reset_tracker_location` | – | – | Where the live CSV is written. |
+| `choose_log_folder` / `reset_log_folder` | – | – | Folder picker in Rust; default is the shared `C:\ProgramData\Multi-Stager\logs`. |
 | `open_path` / `reveal_path` | `which: 'data' \| 'log' \| 'tracker'` | – | Opener plugin. |
 | `clear_logs` | – | – | Buffer + file. |
 | `list_commands` | – | `CommandView[]` | Also in the snapshot. |
@@ -43,6 +44,7 @@ Every `state://*` payload is the **complete** current value — replace, don't m
 | `state://ports` | `PortInfo[]` | port refresh |
 | `state://devices` | `DeviceView[]` | connect/disconnect, state change, parsed fields change |
 | `state://connecting` | `boolean` | connect/probe start/end |
+| `state://paths` | `{ logPath, trackerPath }` | log folder or tracker location changed |
 | `state://run` | `RunView \| null` | run start, phase changes, progress (≤10 Hz), results, finish |
 | `state://tracker` | `TrackerRow[]` | tracker file changed |
 | `terminal://data` | `{ port, offset, data }` | device output, batched ~30 ms |
@@ -56,7 +58,7 @@ Every `state://*` payload is the **complete** current value — replace, don't m
 type DeviceState = 'probing' | 'ready' | 'unresponsive' | 'staging' | 'error';
 type Verdict = 'pass' | 'fail' | 'warn' | 'neutral';
 type Phase = 'queued' | 'erasingConfig' | 'enteringDownload' | 'transferring'
-           | 'installing' | 'awaitingResponsive' | 'stepDone'
+           | 'installing' | 'awaitingResponsive' | 'stepDone' | 'postStaging'
            | 'passed' | 'failed' | 'cancelled';
 
 interface DeviceView {
@@ -69,7 +71,7 @@ interface DeviceView {
 interface RunView {
   id: number; running: boolean; startedAt: number; finishedAt: number | null;
   steps: { id, kind, label, fileName, size }[];
-  devices: { port, phase, stepIndex, sent, total, ok, message, failedStepId }[];
+  devices: { port, phase, stepIndex, sent, total, ok, message, failedStepId, action }[];
   skipped: string[]; sent: number; total: number;
 }
 ```

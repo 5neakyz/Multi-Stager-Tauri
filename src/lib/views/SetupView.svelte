@@ -8,7 +8,7 @@
   import { api } from '$lib/api';
   import { app, isRunning } from '$lib/state/app.svelte';
   import { bytes, stateLabel } from '$lib/format';
-  import type { Step, StepView } from '$lib/types';
+  import type { AfterRunScreen, CommandId, Step, StepView } from '$lib/types';
 
   const running = $derived(isRunning());
   const selected = $derived(new Set(app.settings.selectedPorts));
@@ -64,6 +64,32 @@
     ble: 'codicon-radio-tower',
     custom: 'codicon-file',
   };
+
+  // ---- after staging ----------------------------------------------------------------
+  // Run order is fixed in Rust (commands::POST_STAGING); this list mirrors it.
+  const POST_STAGING: CommandId[] = [
+    'reset_bluetooth_name',
+    'erase_reports',
+    'erase_datastore',
+    'erase_debugs',
+  ];
+  const postTasks = $derived(
+    POST_STAGING.map((id) => app.commands.find((c) => c.id === id)).filter((c) => !!c),
+  );
+  const postSelected = $derived(new Set(app.settings.postStaging));
+  function togglePost(id: CommandId) {
+    const next = new Set(postSelected);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    api.updateSettings({ postStaging: [...next] });
+  }
+
+  const afterRunScreens: { value: AfterRunScreen; label: string }[] = [
+    { value: 'productionTest', label: 'Production Test Screen (ESC f)' },
+    { value: 'status', label: 'Status screen (ESC 4)' },
+    { value: 'systemInfo', label: 'System Info Screen (ESC g)' },
+    { value: 'none', label: 'Nothing — leave units as they are' },
+  ];
 
   const enabledCount = $derived(app.steps.filter((s) => s.enabled).length);
   const willErase = $derived(
@@ -318,6 +344,48 @@
         <i class="codicon codicon-add"></i> Add custom file
       </button>
     </div>
+
+    <div class="after">
+      <div class="group-title">
+        <span>After staging</span>
+        <span class="badge">{postSelected.size} selected</span>
+      </div>
+      <p class="hint muted">
+        Run on every unit once its files are done, in this order. A unit that fails a file step
+        skips them.
+      </p>
+      <div class="tasks">
+        {#each postTasks as c (c.id)}
+          <label class="opt task" title={c.description}>
+            <input
+              type="checkbox"
+              checked={postSelected.has(c.id)}
+              disabled={running}
+              onchange={() => togglePost(c.id)}
+            />
+            <span>{c.label} <code class="muted">{c.keys}</code></span>
+          </label>
+        {/each}
+      </div>
+      <label class="screen">
+        <span>When the run finishes, show</span>
+        <select
+          class="input"
+          value={app.settings.afterRunScreen}
+          onchange={(e) =>
+            api.updateSettings({ afterRunScreen: e.currentTarget.value as AfterRunScreen })}
+        >
+          {#each afterRunScreens as o (o.value)}
+            <option value={o.value}>{o.label}</option>
+          {/each}
+        </select>
+      </label>
+      {#if app.settings.afterRunScreen === 'none'}
+        <div class="muted small">
+          Tracker rows are written the next time a unit shows its IMEI (e.g. Status screen).
+        </div>
+      {/if}
+    </div>
   </section>
 </div>
 
@@ -482,6 +550,40 @@
   }
   .small {
     font-size: 12px;
+  }
+  .after {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border-top: 1px solid var(--border);
+  }
+  .after .hint {
+    margin: 0;
+  }
+  .group-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    color: var(--fg-strong);
+  }
+  .tasks {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 16px;
+  }
+  .task code {
+    font-size: 11px;
+  }
+  .screen {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 4px;
+  }
+  .screen select {
+    width: 260px;
   }
   .empty.small {
     height: auto;

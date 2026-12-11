@@ -11,6 +11,28 @@ turns them into a dated release section. This file is also shown in the app
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-11
+
+### Added
+- **After staging** tasks in Setup, run on every unit once its files are
+  done: Reset Bluetooth name (`ESC 9 d w b ^A`), Erase Reports (`ESC 9 i y`),
+  Erase DataStore (`ESC 9 j y`) and Erase Debugs (`ESC 9 k b`). A run can also
+  be just these tasks, with no files.
+- Choose the screen units go to when a run finishes: Production Test Screen
+  (default, as before), Status screen, System Info, or nothing.
+- Settings → Log file: change the log folder, or open it in Explorer.
+- GitHub link in Settings → About.
+
+### Changed
+- The log file now lives in a shared folder, `C:\ProgramData\Multi-Stager\logs`,
+  so every Windows user on the PC writes to the same log. If that folder can't
+  be used, the log falls back to the app data folder.
+
+### Fixed
+- The tracker CSV path shown in Settings and the Tracker view now updates
+  straight away after "Change…" / "Use default" (previously only after a
+  restart).
+
 ## [1.0.1] - 2026-12-11
 
 ### Changed

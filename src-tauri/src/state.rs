@@ -30,6 +30,8 @@ use crate::tracker::{self, Tracker, TrackerRow};
 pub struct AppState {
     pub app: AppHandle,
     pub data_dir: PathBuf,
+    /// Shared log folder used when no custom one is set.
+    pub default_log_dir: PathBuf,
     settings_path: PathBuf,
     pub settings: Mutex<Settings>,
     pub ports: Mutex<Vec<PortInfo>>,
@@ -45,6 +47,14 @@ pub struct AppState {
     pub tracker_capture: AtomicBool,
     last_tracked: Mutex<HashMap<String, Vec<String>>>,
     expectations: Mutex<Expectations>,
+}
+
+/// Where the log and tracker files currently are (`state://paths`).
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PathsView {
+    pub log_path: Option<String>,
+    pub tracker_path: String,
 }
 
 /// Everything the UI needs to render from scratch.
@@ -67,13 +77,14 @@ pub struct AppSnapshot {
 }
 
 impl AppState {
-    pub fn new(app: AppHandle, data_dir: PathBuf) -> Self {
+    pub fn new(app: AppHandle, data_dir: PathBuf, default_log_dir: PathBuf) -> Self {
         let settings_path = data_dir.join("settings.json");
         let settings = Settings::load(&settings_path);
         let tracker = Tracker::new(settings.tracker_file(&data_dir));
         let s = Self {
             app,
             data_dir,
+            default_log_dir,
             settings_path,
             settings: Mutex::new(settings),
             ports: Mutex::new(Vec::new()),
@@ -180,6 +191,37 @@ impl AppState {
         let _ = self.app.emit(events::TRACKER, self.tracker.rows());
     }
 
+    pub fn emit_paths(&self) {
+        let _ = self.app.emit(
+            events::PATHS,
+            PathsView {
+                log_path: logger::path().map(|p| p.to_string_lossy().into_owned()),
+                tracker_path: self.tracker.path().to_string_lossy().into_owned(),
+            },
+        );
+    }
+
+    /// Move the log file to `dir` (`None` = shared default, ProgramData). The setting is
+    /// only saved once the new file is open.
+    pub fn set_log_dir(&self, dir: Option<String>) -> Result<(), String> {
+        let folder = match dir.as_deref().filter(|d| !d.trim().is_empty()) {
+            Some(d) => PathBuf::from(d),
+            None => self.default_log_dir.clone(),
+        };
+        if dir.is_none() {
+            crate::prepare_log_dir(&folder);
+        }
+        let file = folder.join(logger::FILE_NAME);
+        logger::set_path(&file)?;
+        self.with_settings(|s| {
+            s.log_dir = dir;
+            Ok(())
+        })?;
+        self.emit_paths();
+        logger::info("app", format!("Log file now at {}", file.display()));
+        Ok(())
+    }
+
     pub fn emit_connecting(&self) {
         let _ = self
             .app
@@ -193,6 +235,7 @@ impl AppState {
         self.tracker.set_path(path)?;
         self.last_tracked.lock().unwrap().clear();
         self.emit_tracker();
+        self.emit_paths();
         Ok(())
     }
 

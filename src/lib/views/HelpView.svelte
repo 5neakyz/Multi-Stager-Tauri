@@ -28,8 +28,13 @@
       single device.
     </li>
     <li>
+      Optional <b>After staging</b> tasks (Setup) run on each unit once its files are done: Reset
+      Bluetooth name, Erase Reports, Erase DataStore, Erase Debugs.
+    </li>
+    <li>
       After the run the <b>Production Test Screen</b> (<code>ESC f</code>) is opened on every unit and
-      its IMEI, ICCID, server and GPS state are recorded in the <b>Tracker</b>.
+      its IMEI, ICCID, server and GPS state are recorded in the <b>Tracker</b>. Setup lets you pick
+      the Status screen, System Info, or no screen instead.
     </li>
   </ol>
 

@@ -24,6 +24,8 @@ pub enum Phase {
     Installing,
     AwaitingResponsive,
     StepDone,
+    /// Running an after-staging task (`RunDevice::action` names it).
+    PostStaging,
     Passed,
     Failed,
     Cancelled,
@@ -50,6 +52,8 @@ pub struct RunDevice {
     pub ok: Option<bool>,
     pub message: Option<String>,
     pub failed_step_id: Option<String>,
+    /// Label of the after-staging task in progress.
+    pub action: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

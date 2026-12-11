@@ -9,6 +9,9 @@
 //!     push (ESC 6 + XMODEM-1K)                -> fail: "failed to push <label>: …"
 //!     install checker (30 s deadline)         -> fail: "install failed / CHECKER TIMEOUT"
 //!     responsive (≤30 alive checks)           -> fail: "not responsive after install"
+//! for task in after-staging tasks (Reset BT name, erase reports/datastore/debugs):
+//!     responsive, send keys, settle           -> fail: "<task>: unit not responding"
+//! responsive (once, if any task ran)          -> fail: "not responsive after <task>"
 //! ```
 //!
 //! Every wait checks the device's cancel flag (N-1 / S-6).
@@ -179,6 +182,46 @@ pub fn stage_device(
         set_phase(Phase::StepDone, None);
     }
 
+    let mut last_task = None;
+    for &id in &plan.post_staging {
+        if is_cancelled(cancel) {
+            return DeviceOutcome::cancelled(None);
+        }
+        let def = commands::get(id);
+        run.device(&port, true, |d| {
+            d.phase = Phase::PostStaging;
+            d.step_index = None;
+            d.action = Some(def.label.to_string());
+        });
+        logger::info(
+            &port,
+            format!(
+                "After staging: {} ({})",
+                def.label,
+                commands::describe_keys(def.keys)
+            ),
+        );
+        if !send_menu_command(h, def.keys, cancel) {
+            if is_cancelled(cancel) {
+                return DeviceOutcome::cancelled(None);
+            }
+            return DeviceOutcome::fail(format!("{}: unit not responding", def.label), None);
+        }
+        last_task = Some(def.label);
+    }
+    if let Some(label) = last_task {
+        run.device(&port, true, |d| {
+            d.phase = Phase::AwaitingResponsive;
+            d.action = None;
+        });
+        if !responsive(h, cancel) {
+            if is_cancelled(cancel) {
+                return DeviceOutcome::cancelled(None);
+            }
+            return DeviceOutcome::fail(format!("unit not responsive after {label}"), None);
+        }
+    }
+
     DeviceOutcome {
         ok: true,
         cancelled: false,
@@ -208,6 +251,14 @@ pub fn erase_config(h: &DeviceHandle, cancel: &AtomicBool) -> bool {
         return false;
     }
     sleep_cancellable(ERASE_SETTLE, cancel)
+}
+
+/// After-staging task: wait for the main menu (≤30 alive checks, the unit may
+/// still be busy from the previous task), send the keys, settle.
+pub fn send_menu_command(h: &DeviceHandle, keys: &[u8], cancel: &AtomicBool) -> bool {
+    responsive(h, cancel)
+        && h.write(keys, KEY_GAP).is_ok()
+        && sleep_cancellable(ERASE_SETTLE, cancel)
 }
 
 /// Install checker (doc 02 §7) with the D-3 fix: a real deadline, always
@@ -293,6 +344,7 @@ mod tests {
                     ok: None,
                     message: None,
                     failed_step_id: None,
+                    action: None,
                 }],
                 skipped: vec![],
                 sent: 0,
@@ -334,6 +386,20 @@ mod tests {
         assert!(out.ok, "{out:?}");
         let v = run.snapshot();
         assert_eq!(v.devices[0].sent, plan.bytes_per_device());
+        devices.close_all();
+    }
+
+    #[test]
+    fn runs_after_staging_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = plan_with(dir.path());
+        plan.steps.clear();
+        plan.post_staging = commands::POST_STAGING.to_vec();
+        let devices = DeviceManager::default();
+        let h = devices.open("SIM3", Arc::new(Null)).unwrap();
+        let run = run_tracker("SIM3");
+        let out = stage_device(&h, &plan, &Arc::new(AtomicBool::new(false)), &run);
+        assert!(out.ok, "{out:?}");
         devices.close_all();
     }
 

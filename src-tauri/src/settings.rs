@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::parsing::{firmware, personality};
+use crate::protocol::commands::{self, CommandId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -59,6 +60,31 @@ pub enum ViewMode {
     Tabs,
 }
 
+/// Screen every connected unit is sent to when a run finishes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AfterRunScreen {
+    /// Leave the units where they are.
+    None,
+    /// Production Test Screen (`ESC f`), the original behaviour.
+    ProductionTest,
+    /// Live status screen (`ESC 4`).
+    Status,
+    /// System Info Screen (`ESC g`).
+    SystemInfo,
+}
+
+impl AfterRunScreen {
+    pub fn command(self) -> Option<CommandId> {
+        match self {
+            AfterRunScreen::None => None,
+            AfterRunScreen::ProductionTest => Some(CommandId::ProductionTest),
+            AfterRunScreen::Status => Some(CommandId::StatusScreen),
+            AfterRunScreen::SystemInfo => Some(CommandId::SystemInfo),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -74,10 +100,17 @@ pub struct Settings {
     pub steps: Vec<Step>,
     /// Erase config once before the first firmware/personality push (P-8).
     pub erase_before_firm_or_pers: bool,
+    /// Maintenance commands run after the file steps (subset of
+    /// [`commands::POST_STAGING`], kept in that order).
+    pub post_staging: Vec<CommandId>,
+    /// Screen sent to every unit when a run finishes.
+    pub after_run_screen: AfterRunScreen,
     pub simulator_enabled: bool,
     pub simulator_count: u8,
     /// Custom tracker CSV path; `None` = `<app data>/tracker_log.csv`.
     pub tracker_path: Option<String>,
+    /// Custom log folder; `None` = the shared default (ProgramData).
+    pub log_dir: Option<String>,
     pub next_custom_id: u32,
 }
 
@@ -110,9 +143,12 @@ impl Default for Settings {
             selected_ports: Vec::new(),
             steps: builtin_steps(),
             erase_before_firm_or_pers: true,
+            post_staging: Vec::new(),
+            after_run_screen: AfterRunScreen::ProductionTest,
             simulator_enabled: false,
             simulator_count: 4,
             tracker_path: None,
+            log_dir: None,
             next_custom_id: 1,
         }
     }
@@ -149,6 +185,16 @@ impl Settings {
         let mut seen = std::collections::HashSet::new();
         self.steps.retain(|s| seen.insert(s.id.clone()));
         self.simulator_count = self.simulator_count.clamp(1, 16);
+        self.set_post_staging(self.post_staging.clone());
+    }
+
+    /// Keep only allowed post-staging commands, once each, in run order.
+    pub fn set_post_staging(&mut self, ids: Vec<CommandId>) {
+        self.post_staging = commands::POST_STAGING
+            .iter()
+            .copied()
+            .filter(|id| ids.contains(id))
+            .collect();
     }
 
     /// Validate and apply a new step list from the UI. Built-in steps cannot
@@ -202,6 +248,14 @@ impl Settings {
         match &self.tracker_path {
             Some(p) if !p.trim().is_empty() => PathBuf::from(p),
             _ => data_dir.join("tracker_log.csv"),
+        }
+    }
+
+    /// Log folder: the custom one if set, else `default_dir`.
+    pub fn log_folder(&self, default_dir: &Path) -> PathBuf {
+        match &self.log_dir {
+            Some(p) if !p.trim().is_empty() => PathBuf::from(p),
+            _ => default_dir.to_path_buf(),
         }
     }
 
@@ -292,11 +346,38 @@ mod tests {
     }
 
     #[test]
+    fn post_staging_is_filtered_and_ordered() {
+        let mut s = Settings::default();
+        s.set_post_staging(vec![
+            CommandId::EraseDebugs,
+            CommandId::FactoryReset, // not allowed after staging
+            CommandId::ResetBluetoothName,
+            CommandId::EraseDebugs,
+        ]);
+        assert_eq!(
+            s.post_staging,
+            vec![CommandId::ResetBluetoothName, CommandId::EraseDebugs]
+        );
+    }
+
+    #[test]
+    fn old_settings_files_get_new_defaults() {
+        let s: Settings = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
+        assert_eq!(s.after_run_screen, AfterRunScreen::ProductionTest);
+        assert!(s.post_staging.is_empty());
+        assert!(s.log_dir.is_none());
+    }
+
+    #[test]
     fn round_trips_json() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.json");
-        let mut s = Settings::default();
-        s.selected_ports = vec!["COM3".into()];
+        let s = Settings {
+            selected_ports: vec!["COM3".into()],
+            post_staging: vec![CommandId::EraseReports],
+            after_run_screen: AfterRunScreen::Status,
+            ..Settings::default()
+        };
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p), s);
     }

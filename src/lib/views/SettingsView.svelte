@@ -1,12 +1,17 @@
 <script lang="ts">
   // Settings (P-28, N-5): VS Code settings-editor style. All values are Rust
   // settings, persisted in settings.json.
+  import { openUrl } from '@tauri-apps/plugin-opener';
   import { api } from '$lib/api';
+  import { notifyError } from '$lib/state/notify.svelte';
   import { app, isRunning } from '$lib/state/app.svelte';
   import type { Theme, ViewMode } from '$lib/types';
 
   const s = $derived(app.settings);
   const running = $derived(isRunning());
+
+  const GITHUB_URL = 'https://github.com/5neakyz/Multi-Stager-Tauri';
+  const openGithub = () => openUrl(GITHUB_URL).catch((e) => notifyError(String(e)));
 </script>
 
 <div class="view-title"><span>Settings</span></div>
@@ -112,12 +117,27 @@
       </div>
     </div>
     <div class="setting">
+      <div class="name">Log file</div>
+      <div class="desc muted">
+        By default the log is kept in <code>C:\ProgramData\Multi-Stager\logs</code>, so every
+        Windows user on this PC writes to the same log. Choose another folder if needed (e.g. a shared drive).
+      </div>
+      <div class="pathrow"><code class="selectable">{app.logPath ?? 'Not open'}</code></div>
+      <div class="row">
+        <button class="btn secondary small" onclick={() => api.chooseLogFolder()}>Change…</button>
+        {#if s.logDir}
+          <button class="btn secondary small" onclick={() => api.resetLogFolder()}>Use default</button>
+        {/if}
+        <button class="btn secondary small" onclick={() => api.openPath('log')}>Open log file</button>
+        <button class="btn secondary small" onclick={() => api.revealPath('log')}>Show in folder</button>
+      </div>
+    </div>
+    <div class="setting">
       <div class="name">Data folder</div>
-      <div class="desc muted">Settings, log file and the default tracker CSV.</div>
+      <div class="desc muted">Settings and the default tracker CSV (per Windows user).</div>
       <div class="pathrow"><code class="selectable">{app.dataDir}</code></div>
       <div class="row">
         <button class="btn secondary small" onclick={() => api.openPath('data')}>Open folder</button>
-        <button class="btn secondary small" onclick={() => api.openPath('log')}>Open log file</button>
       </div>
     </div>
   </section>
@@ -127,6 +147,11 @@
     <div class="setting">
       <div class="name">Multi-Stager v{app.version}</div>
       <div class="desc muted">Tauri v2 + Svelte 5 port of the Python Multi-Stager (Beryllium).</div>
+      <div class="row">
+        <button class="btn secondary small" title={GITHUB_URL} onclick={openGithub}>
+          <i class="codicon codicon-github"></i> View on GitHub
+        </button>
+      </div>
     </div>
   </section>
 </div>

@@ -81,9 +81,9 @@ via a `MutationObserver`.
 | View | Contents |
 |---|---|
 | Devices | Connect / Disconnect / Probe / Run ⇄ Abort; quick commands (from the Rust table); broadcast + split/tabs toggles; device panels (status, phase, %, result, field row, terminal, per-device abort, clear). Field row: IMEI and ICCID with copy buttons (tick for 1.2 s after copying), FW, SRVR, GPRS, GPS, then BT name — green when its last 6 digits match the IMEI's, red otherwise. |
-| Setup | Port list (description, select all/none, refresh, live device state) + Connect; step list (enable, Browse…, file size, expected FW / personality servers, drag + ↑↓ reorder, custom steps rename/remove) + erase-config option. |
+| Setup | Port list (description, select all/none, refresh, live device state) + Connect; step list (enable, Browse…, file size, expected FW / personality servers, drag + ↑↓ reorder, custom steps rename/remove) + erase-config option; After staging tasks (Reset BT name, erase reports / datastore / debugs) and the after-run screen. |
 | Maintenance | Command cards from the Rust table; destructive ones confirm and list the target ports. |
 | Tracker | Sortable/filterable table; export copy, open CSV, reveal, clear. |
 | Logs | Level filter (incl. keyboard input), text filter, follow tail, open file, clear. |
-| Settings | Theme, device view, broadcast, simulator (+count), tracker location, data folder, about. |
+| Settings | Theme, device view, broadcast, simulator (+count), tracker location, log folder, data folder, about (+ GitHub link). |
 | Help | Operator guide (replaces `help_menu.py` / `doc.html` / README notes). |

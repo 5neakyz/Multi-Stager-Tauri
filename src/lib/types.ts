@@ -2,6 +2,7 @@
 
 export type Theme = 'dark' | 'light' | 'system';
 export type ViewMode = 'grid' | 'tabs';
+export type AfterRunScreen = 'none' | 'productionTest' | 'status' | 'systemInfo';
 export type StepKind = 'cert' | 'firm' | 'pers' | 'ble' | 'custom';
 export type DeviceState = 'probing' | 'ready' | 'unresponsive' | 'staging' | 'error';
 export type Verdict = 'pass' | 'fail' | 'warn' | 'neutral';
@@ -13,6 +14,7 @@ export type Phase =
   | 'installing'
   | 'awaitingResponsive'
   | 'stepDone'
+  | 'postStaging'
   | 'passed'
   | 'failed'
   | 'cancelled';
@@ -57,9 +59,14 @@ export interface Settings {
   selectedPorts: string[];
   steps: Step[];
   eraseBeforeFirmOrPers: boolean;
+  /** After-staging tasks, in run order. */
+  postStaging: CommandId[];
+  afterRunScreen: AfterRunScreen;
   simulatorEnabled: boolean;
   simulatorCount: number;
   trackerPath: string | null;
+  /** Custom log folder; null = shared default (ProgramData). */
+  logDir: string | null;
   nextCustomId: number;
 }
 
@@ -71,6 +78,8 @@ export type SettingsPatch = Partial<
     | 'activeView'
     | 'broadcast'
     | 'eraseBeforeFirmOrPers'
+    | 'postStaging'
+    | 'afterRunScreen'
     | 'simulatorEnabled'
     | 'simulatorCount'
   >
@@ -136,6 +145,8 @@ export interface RunDevice {
   ok: boolean | null;
   message: string | null;
   failedStepId: string | null;
+  /** After-staging task in progress (phase `postStaging`). */
+  action: string | null;
 }
 
 export interface RunView {
@@ -193,6 +204,11 @@ export interface AppSnapshot {
   tracker: TrackerRow[];
   logs: LogEntry[];
   commands: CommandView[];
+}
+
+export interface PathsView {
+  logPath: string | null;
+  trackerPath: string;
 }
 
 export interface TerminalChunk {

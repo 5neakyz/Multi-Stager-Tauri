@@ -21,7 +21,7 @@ use crate::protocol::keyboard;
 use crate::protocol::timing::KEY_GAP;
 use crate::run;
 use crate::serial::ports::{self, PortInfo};
-use crate::settings::{Settings, Step, StepKind, Theme, ViewMode};
+use crate::settings::{AfterRunScreen, Settings, Step, StepKind, Theme, ViewMode};
 use crate::state::{AppSnapshot, AppState};
 
 type Res<T> = Result<T, String>;
@@ -273,6 +273,8 @@ pub struct SettingsPatch {
     pub active_device: Option<String>,
     pub broadcast: Option<bool>,
     pub erase_before_firm_or_pers: Option<bool>,
+    pub post_staging: Option<Vec<CommandId>>,
+    pub after_run_screen: Option<AfterRunScreen>,
     pub simulator_enabled: Option<bool>,
     pub simulator_count: Option<u8>,
 }
@@ -280,7 +282,7 @@ pub struct SettingsPatch {
 #[tauri::command]
 pub fn update_settings(st: State<'_, AppState>, patch: SettingsPatch) -> Res<()> {
     let sim_changed = patch.simulator_enabled.is_some() || patch.simulator_count.is_some();
-    if patch.erase_before_firm_or_pers.is_some() {
+    if patch.erase_before_firm_or_pers.is_some() || patch.post_staging.is_some() {
         ensure_no_run(&st)?;
     }
     st.with_settings(|s| {
@@ -301,6 +303,12 @@ pub fn update_settings(st: State<'_, AppState>, patch: SettingsPatch) -> Res<()>
         }
         if let Some(v) = patch.erase_before_firm_or_pers {
             s.erase_before_firm_or_pers = v
+        }
+        if let Some(v) = patch.post_staging {
+            s.set_post_staging(v)
+        }
+        if let Some(v) = patch.after_run_screen {
+            s.after_run_screen = v
         }
         if let Some(v) = patch.simulator_enabled {
             s.simulator_enabled = v
@@ -388,6 +396,31 @@ pub fn choose_tracker_location(app: AppHandle) -> Res<()> {
             }
         });
     Ok(())
+}
+
+/// Choose the folder the log file is written to.
+#[tauri::command]
+pub fn choose_log_folder(app: AppHandle) -> Res<()> {
+    let app2 = app.clone();
+    app.dialog()
+        .file()
+        .set_title("Log folder")
+        .pick_folder(move |folder| {
+            let Some(dir) = folder.and_then(|f| f.into_path().ok()) else {
+                return;
+            };
+            let st = app2.state::<AppState>();
+            if let Err(e) = st.set_log_dir(Some(dir.to_string_lossy().into_owned())) {
+                logger::error("app", e);
+            }
+        });
+    Ok(())
+}
+
+/// Go back to the shared default log folder.
+#[tauri::command]
+pub fn reset_log_folder(st: State<'_, AppState>) -> Res<()> {
+    st.set_log_dir(None)
 }
 
 #[tauri::command]

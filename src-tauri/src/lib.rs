@@ -33,7 +33,46 @@ mod tracker;
 
 use tauri::Manager;
 
+use std::path::PathBuf;
+
+use settings::Settings;
 use state::AppState;
+
+/// Default log folder shared by all users: `C:\ProgramData\Multi-Stager\logs`.
+/// `None` off Windows (the log stays in the app data folder).
+fn shared_log_dir() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let base = std::env::var_os("ProgramData")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+    Some(base.join("Multi-Stager").join("logs"))
+}
+
+/// Create the log folder. When this user creates it, grant every user Modify
+/// on it: by default a file in ProgramData is read-only to everyone except the
+/// user who created it, which would stop other users writing or rotating the log.
+pub(crate) fn prepare_log_dir(dir: &std::path::Path) -> bool {
+    let existed = dir.is_dir();
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    #[cfg(windows)]
+    if !existed {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // S-1-5-32-545 = BUILTIN\Users (works in every Windows language).
+        let _ = std::process::Command::new("icacls")
+            .arg(dir)
+            .args(["/grant", "*S-1-5-32-545:(OI)(CI)M", "/Q"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+    #[cfg(not(windows))]
+    let _ = existed;
+    true
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -59,16 +98,38 @@ pub fn run() {
                 .app_data_dir()
                 .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default());
             std::fs::create_dir_all(&data_dir).ok();
-            logger::init(app.handle().clone(), &data_dir.join("multi-stager.log"));
+            // The log is shared by every Windows user of the PC (ProgramData)
+            // unless a custom folder is set in Settings. If it can't be used,
+            // fall back to the per-user data folder rather than lose the log.
+            let default_log_dir = shared_log_dir().unwrap_or_else(|| data_dir.clone());
+            let wanted =
+                Settings::load(&data_dir.join("settings.json")).log_folder(&default_log_dir);
+            let mut log_dir = wanted.clone();
+            if !(prepare_log_dir(&wanted)
+                && logger::init(app.handle().clone(), &wanted.join(logger::FILE_NAME)))
+            {
+                log_dir = data_dir.clone();
+                logger::init(app.handle().clone(), &log_dir.join(logger::FILE_NAME));
+            }
             logger::info(
                 "app",
                 format!(
-                    "Multi-Stager {} starting; data folder {}",
+                    "Multi-Stager {} starting; data folder {}; log folder {}",
                     app.package_info().version,
-                    data_dir.display()
+                    data_dir.display(),
+                    log_dir.display()
                 ),
             );
-            let st = AppState::new(app.handle().clone(), data_dir);
+            if log_dir != wanted {
+                logger::warn(
+                    "app",
+                    format!(
+                        "Log folder {} is not writable; logging to the data folder instead",
+                        wanted.display()
+                    ),
+                );
+            }
+            let st = AppState::new(app.handle().clone(), data_dir, default_log_dir);
             app.manage(st);
             // Initial port list (non-fatal if enumeration fails).
             let st = app.state::<AppState>();
@@ -99,6 +160,8 @@ pub fn run() {
             commands::export_tracker,
             commands::choose_tracker_location,
             commands::reset_tracker_location,
+            commands::choose_log_folder,
+            commands::reset_log_folder,
             commands::open_path,
             commands::reveal_path,
             commands::clear_logs,

@@ -98,6 +98,8 @@
         <span class="phase">
           {#if step}<span class="muted">Step {rd.stepIndex! + 1}/{app.run!.steps.length}</span>
             {step.label} ·{/if}
+          {#if rd.phase === 'postStaging' && rd.action}<span class="muted">After staging</span>
+            {rd.action} ·{/if}
           {phaseLabel[rd.phase]}
           {#if rd.phase === 'transferring'}<span class="mono">{pct.toFixed(0)}%</span>{/if}
         </span>
