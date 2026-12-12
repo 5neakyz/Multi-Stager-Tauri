@@ -8,9 +8,12 @@ import type {
   CommandId,
   PortInfo,
   SettingsPatch,
+  SimDevice,
   Step,
 } from './types';
 import { notifyError } from './state/notify.svelte';
+
+type PathTarget = 'data' | 'log' | 'tracker' | 'devlog';
 
 /** Invoke and surface failures as a notification (returns undefined on error). */
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T | undefined> {
@@ -45,6 +48,10 @@ export const api = {
 
   updateSettings: (patch: SettingsPatch) => call<void>('update_settings', { patch }),
 
+  setSimDevices: (devices: SimDevice[]) => call<void>('set_sim_devices', { devices }),
+  addSimDevice: () => call<number>('add_sim_device'),
+  randomizeSimImei: (id: number) => call<void>('randomize_sim_imei', { id }),
+
   startRun: () => call<number>('start_run'),
   cancelRun: (port?: string) => call<void>('cancel_run', { port }),
 
@@ -55,7 +62,9 @@ export const api = {
   chooseLogFolder: () => call<void>('choose_log_folder'),
   resetLogFolder: () => call<void>('reset_log_folder'),
 
-  openPath: (which: 'data' | 'log' | 'tracker') => call<void>('open_path', { which }),
-  revealPath: (which: 'data' | 'log' | 'tracker') => call<void>('reveal_path', { which }),
+  openPath: (which: PathTarget) => call<void>('open_path', { which }),
+  revealPath: (which: PathTarget) => call<void>('reveal_path', { which }),
   clearLogs: () => call<void>('clear_logs'),
+  clearDevLog: () => call<void>('clear_dev_log'),
+  setDevLogRecording: (on: boolean) => call<void>('set_dev_log_recording', { on }),
 };

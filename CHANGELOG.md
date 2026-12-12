@@ -11,6 +11,50 @@ turns them into a dated release section. This file is also shown in the app
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-12
+
+### Added
+- Six "Runner Terminal" colour themes: DefaultRunner, GreenRunner,
+  PurpleRunner, RedRunner, InvertedRunner and PinkRunner. They are heavily
+  inspired by the art direction of Bungie's Marathon and are not an original
+  design (see README → Theme credit).
+  They bring their own type (mono body text, wide display headings, pixel-font
+  port names), segmented progress bars, a notched confirm dialog and a faint
+  film grain. Fonts are bundled, so nothing is downloaded at runtime.
+- Theme switcher in Settings → Appearance: preview cards for every theme,
+  replacing the drop-down.
+- Settings → Dev: manage each simulated device on its own row. Add or delete
+  devices (up to 16), pick the device type (SG14 or ML30) and behaviour
+  (normal, needs Ctrl X, unresponsive), and randomise the IMEI. This replaces
+  the "number of simulated units" box; your existing count carries over.
+- Resize grip in the bottom-right corner of the status bar: drag it to resize
+  the window.
+- Dev log, for checking behaviour on real devices. Settings → Dev → Enable dev
+  log adds a Dev Log view to the activity bar, with a Record / Stop button.
+  While recording, it writes every key sent to a unit (TX), each change to a
+  unit's screen (RX), the values parsed from screens, and the normal log, all
+  on one timeline in `multi-stager-dev.log` next to the normal log. A screen
+  that redraws without changing is not recorded again, and when only some lines
+  change only those lines are recorded. A change to just the date, time or
+  uptime waits until something else on the screen changes, then appears with
+  it. Recording is off each time the app starts; the status bar shows
+  "Recording" while it is on.
+
+### Changed
+- New installs start with the DefaultRunner theme. Existing settings keep the
+  theme already chosen; VS Code Dark / Light Modern and System are still available.
+- Help is split into two tabs, Guide and Changelog, so the changelog no
+  longer sits at the bottom of the guide.
+- Settings is split into three tabs: General (device view, broadcast typing,
+  files, about), Appearance (themes) and Dev (simulator).
+
+### Fixed
+- Setup → Staging steps: dragging a step by its grip now reorders it (it did
+  nothing before). A line shows where it will land; the grip also responds to
+  ↑ / ↓ when focused.
+- Staging step rows line up: the label, file name and buttons sit in the same
+  columns whether or not a file is selected, and for custom steps too.
+
 ## [1.1.0] - 2026-12-11
 
 ### Added

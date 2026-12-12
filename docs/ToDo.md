@@ -1,9 +1,6 @@
-# To do
+# To do (NOT NOT DO ANYTHING UNLESS EXPLICITLY ASKED FROM HERE)
 
 check logs work correctly across user accounts
-
-better align staging steps, currently length changes if file is selected or not,
-the line grabbers also do not work, and cannot be used to drag and drop lines to re-order them
 
 Big changes that need more detail before they can be built.
 

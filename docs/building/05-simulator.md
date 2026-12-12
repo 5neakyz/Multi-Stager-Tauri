@@ -2,14 +2,30 @@
 
 `src-tauri/src/serial/sim.rs` is a Rust port of
 `Multi-ML-1.0/playground/ml_sim/sim_device.py`, running **in-process** behind the
-same `Transport` trait as a real COM port. Enable it in **Settings → Simulator**;
-`SIM1…SIMn` ports appear in Setup.
+same `Transport` trait as a real COM port. Enable it in **Settings → Dev → Simulator**;
+one `SIMn` port per simulated device appears in Setup.
 
-| Port | Behaviour |
+## Simulated devices
+
+Settings → Dev lists the devices, one row each (up to 16), stored in
+`settings.json` as `simulatedDevices`:
+
+| Field | Options |
 |---|---|
-| `SIM2` | ML30-3.17-like (`MTU4` banner): after a firmware download prints the `'Ctrl X' to stop waiting` prompt; installs on Ctrl X or after 10 s; Esc aborts (`Abort:`). |
-| `SIM4` | Never answers — models a low-voltage unit (stays red / Unresponsive). |
-| others | Standard SG14-like unit. |
+| **Type** | `SG14`, or `ML30 (MTU4)`. Sets the family the unit prints: boot banner (`Hello from … init`), Status screen, System Info, and BT name (`<family>-<last 6 of IMEI>`). |
+| **Behaviour** | **Normal**. **Needs Ctrl X (ML30 3.17)**: after a firmware download prints the `'Ctrl X' to stop waiting` prompt; installs on Ctrl X or after 10 s; Esc aborts (`Abort:`). **Unresponsive (low voltage)**: never answers, so it stays red / Unresponsive. |
+| **IMEI** | 15 digits. **Randomise** gives a new random IMEI with a valid Luhn check digit (`35…`). ICCID, IMSI and IP still derive from the port number. |
+
+**Add** creates a Normal SG14 with a random IMEI on the lowest free `SIMn`
+number. **Delete** removes the port, deselects it in Setup, and forgets its
+"flash" so a later device on that number starts fresh. Changes take effect the
+next time the port connects; editing is refused during a run.
+
+The default list (new installs) is the original fixed layout: `SIM1`–`SIM4`,
+with `SIM2` an ML30 that needs Ctrl X and `SIM4` unresponsive, IMEIs
+`3500000000000NN`. Settings files from before this change stored only
+`simulatorCount`; that becomes the same layout with that many devices. Tests
+that open a `SIMn` nobody configured also get this layout.
 
 What it emulates:
 

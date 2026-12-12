@@ -14,6 +14,8 @@ import { api } from '../api';
 import type {
   AppSnapshot,
   CommandView,
+  DevLogEntry,
+  DevLogStatus,
   DeviceView,
   LogEntry,
   PathsView,
@@ -26,6 +28,7 @@ import type {
 import { initTerminalBus } from '../terminalBus';
 
 const LOG_LIMIT = 5000;
+const DEV_LOG_LIMIT = 3000;
 
 export const app = $state({
   ready: false,
@@ -42,6 +45,8 @@ export const app = $state({
   run: null as RunView | null,
   tracker: [] as TrackerRow[],
   logs: [] as LogEntry[],
+  devLog: { recording: false, path: null } as DevLogStatus,
+  devLogs: [] as DevLogEntry[],
   commands: [] as CommandView[],
 });
 
@@ -71,6 +76,13 @@ export async function initApp() {
       if (app.logs.length > LOG_LIMIT) app.logs.splice(0, app.logs.length - LOG_LIMIT);
     }),
     listen('log://cleared', () => (app.logs = [])),
+    listen<DevLogEntry>('devlog://entry', (e) => {
+      app.devLogs.push(e.payload);
+      if (app.devLogs.length > DEV_LOG_LIMIT)
+        app.devLogs.splice(0, app.devLogs.length - DEV_LOG_LIMIT);
+    }),
+    listen('devlog://cleared', () => (app.devLogs = [])),
+    listen<DevLogStatus>('state://devlog', (e) => (app.devLog = e.payload)),
     initTerminalBus(),
   ]);
 
@@ -97,6 +109,9 @@ function applySnapshot(s: AppSnapshot) {
   // Live log events may have arrived before the snapshot: merge by seq.
   const known = new Set(s.logs.map((l) => l.seq));
   app.logs = [...s.logs, ...app.logs.filter((l) => !known.has(l.seq))];
+  app.devLog = s.devLogStatus;
+  const knownDev = new Set(s.devLogs.map((l) => l.seq));
+  app.devLogs = [...s.devLogs, ...app.devLogs.filter((l) => !knownDev.has(l.seq))];
   app.commands = s.commands;
 }
 

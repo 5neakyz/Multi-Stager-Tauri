@@ -1,0 +1,437 @@
+/*
+ * "Runner Terminal" themes: see docs/design.md.
+ *
+ * CREDIT: these themes are heavily inspired by the art direction of Bungie's
+ * Marathon (2026): its website and in-game UI. They are a style study, not an
+ * original design. No Marathon logos, artwork or proprietary fonts are used;
+ * the fonts are free stand-ins (Archivo, Instrument Serif, JetBrains Mono,
+ * Silkscreen), bundled via @fontsource.
+ *
+ * How it works:
+ *  1. Each scheme sets the 12 design tokens (--m-bg … --m-alert, design.md §3)
+ *     plus the three status colours the app needs (--m-pass, --m-warn).
+ *  2. One shared block maps those onto the app tokens from app.css, so every
+ *     component picks the scheme up without changes.
+ *  3. Motifs (type voices, square corners, segmented progress, notched
+ *     dialog, grain, crosshairs) apply to the whole family via
+ *     <html data-style="marathon">. Their selectors start with
+ *     :root[data-style][data-theme] so they outrank Svelte's scoped
+ *     component rules regardless of stylesheet order.
+ */
+
+/* ---------------------------------------------------------------- schemes */
+
+/* A. DEFAULTRUNNER (default): lime on charcoal */
+:root[data-theme='defaultrunner'] {
+  --m-bg: #131316;
+  --m-panel: #1f1f23;
+  --m-raised: #303137;
+  --m-line: #3b3a44;
+  --m-muted: #646778;
+  --m-text: #e5e5e6;
+  --m-text-dim: #a8a8ac;
+  --m-accent: #c0fe04;
+  --m-accent-ink: #131316;
+  --m-accent-dim: #59730f;
+  --m-signal: #cc88f0;
+  --m-alert: #f30041;
+  --m-pass: #c0fe04;
+  --m-warn: #f24723;
+}
+
+/* B. GREENRUNNER: green on graphite */
+:root[data-theme='greenrunner'] {
+  --m-bg: #1a1a1e;
+  --m-panel: #201f24;
+  --m-raised: #2a2a30;
+  --m-line: #2e3a33;
+  --m-muted: #4e6656;
+  --m-text: #d7f5e0;
+  --m-text-dim: #7fb592;
+  --m-accent: #00d64c;
+  --m-accent-ink: #0e0f10;
+  --m-accent-dim: #0a6b2e;
+  --m-signal: #e9ebed;
+  --m-alert: #ec131f;
+  --m-pass: #00d64c;
+  --m-warn: #f24723;
+}
+
+/* C. PURPLERUNNER: lilac on violet-ink */
+:root[data-theme='purplerunner'] {
+  --m-bg: #17151b;
+  --m-panel: #211d24;
+  --m-raised: #2e2833;
+  --m-line: #423b47;
+  --m-muted: #6e6478;
+  --m-text: #eee8f2;
+  --m-text-dim: #b5a9be;
+  --m-accent: #cc88f0;
+  --m-accent-ink: #17151b;
+  --m-accent-dim: #5e3a75;
+  --m-signal: #c0fe04;
+  --m-alert: #f24723;
+  --m-pass: #c0fe04;
+  --m-warn: #e8b317;
+}
+
+/* D. REDRUNNER: red alert on blackout */
+:root[data-theme='redrunner'] {
+  --m-bg: #110f11;
+  --m-panel: #1d191c;
+  --m-raised: #2b2427;
+  --m-line: #3e3337;
+  --m-muted: #6d5a60;
+  --m-text: #f2e9e9;
+  --m-text-dim: #b8a3a6;
+  --m-accent: #ec131f;
+  --m-accent-ink: #110f11;
+  --m-accent-dim: #6e0e14;
+  --m-signal: #e5e5e6;
+  --m-alert: #f24723;
+  --m-pass: #00d64c;
+  --m-warn: #e8b317;
+}
+
+/* E. INVERTEDRUNNER: inverted, black on lime (the one light scheme) */
+:root[data-theme='invertedrunner'] {
+  color-scheme: light;
+  --m-bg: #c0fe04;
+  --m-panel: #b1ec04;
+  --m-raised: #a3da05;
+  --m-line: #59730f;
+  --m-muted: #4a600c;
+  --m-text: #0b0c0a;
+  --m-text-dim: #3a4a0a;
+  --m-accent: #0b0c0a;
+  --m-accent-ink: #c0fe04;
+  --m-accent-dim: #7e9e14;
+  --m-signal: #7a2bd9;
+  --m-alert: #d4002f;
+  --m-pass: #0a5f1f;
+  --m-warn: #7a3e00;
+}
+
+/* F. PINKRUNNER: fungal pink on deep teal */
+:root[data-theme='pinkrunner'] {
+  --m-bg: #0c201d;
+  --m-panel: #142b27;
+  --m-raised: #1f3833;
+  --m-line: #2c4b45;
+  --m-muted: #4e7a72;
+  --m-text: #e4f1ee;
+  --m-text-dim: #9bb9b2;
+  --m-accent: #e8487f;
+  --m-accent-ink: #0c201d;
+  --m-accent-dim: #7a2a4a;
+  --m-signal: #bcf519;
+  --m-alert: #f24723;
+  --m-pass: #bcf519;
+  --m-warn: #e8b317;
+}
+
+/* ------------------------------------------- design tokens → app tokens */
+
+:root[data-style='marathon'] {
+  color-scheme: dark;
+
+  --font-display: 'Archivo Variable', 'Arial Black', sans-serif;
+  --font-serif: 'Instrument Serif', Georgia, serif;
+  --font-mono: 'JetBrains Mono Variable', Consolas, 'Courier New', monospace;
+  --font-pixel: 'Silkscreen', 'JetBrains Mono Variable', monospace;
+
+  --bg: var(--m-bg);
+  --bg-sidebar: var(--m-panel);
+  --bg-activity: var(--m-bg);
+  --bg-panel: var(--m-panel);
+  --bg-elevated: var(--m-panel);
+  --bg-input: var(--m-raised);
+  --bg-hover: var(--m-raised);
+  --bg-active: color-mix(in srgb, var(--m-accent) 18%, var(--m-panel));
+  --bg-tab-inactive: var(--m-bg);
+  --bg-tab-active: var(--m-panel);
+  --border: var(--m-line);
+  --border-strong: color-mix(in srgb, var(--m-line) 50%, var(--m-muted));
+  --border-input: var(--m-line);
+  --focus: var(--m-accent);
+  --fg: var(--m-text);
+  --fg-strong: var(--m-text);
+  --fg-muted: var(--m-text-dim);
+  --fg-dim: var(--m-muted);
+  --fg-activity: var(--m-muted);
+  --fg-activity-active: var(--m-accent);
+  --accent: var(--m-accent);
+  --btn-bg: var(--m-accent);
+  --btn-bg-hover: color-mix(in srgb, var(--m-accent) 82%, var(--m-text));
+  --btn-fg: var(--m-accent-ink);
+  --btn2-bg: var(--m-raised);
+  --btn2-bg-hover: var(--m-line);
+  --btn2-fg: var(--m-text);
+  --statusbar-bg: var(--m-bg);
+  --statusbar-fg: var(--m-text-dim);
+  --statusbar-border: var(--m-line);
+  --statusbar-run-bg: var(--m-accent);
+  --statusbar-run-fg: var(--m-accent-ink);
+  --statusbar-hover: color-mix(in srgb, var(--m-text) 12%, transparent);
+  --badge-bg: var(--m-raised);
+  --badge-fg: var(--m-text);
+  --pass: var(--m-pass);
+  --pass-fg: var(--m-pass);
+  --fail: var(--m-alert);
+  --fail-fg: var(--m-alert);
+  --warn: var(--m-warn);
+  --warn-fg: var(--m-warn);
+  --info: var(--m-signal);
+  --neutral: var(--m-text-dim);
+  --progress: var(--m-accent);
+  --scrollbar: color-mix(in srgb, var(--m-muted) 55%, transparent);
+  --scrollbar-hover: var(--m-muted);
+  --shadow: 0 0 0 1px var(--m-line), 0 10px 28px rgba(0, 0, 0, 0.55);
+  --term-bg: var(--m-bg);
+  --term-fg: var(--m-text);
+  --term-cursor: var(--m-accent);
+  --term-selection: color-mix(in srgb, var(--m-accent) 35%, transparent);
+  --term-font: var(--font-mono);
+
+  /* film grain (design.md §1), SVG feTurbulence */
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.9 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  --grain-opacity: 0.06;
+}
+
+:root[data-theme='invertedrunner'] {
+  color-scheme: light;
+  --shadow: 0 0 0 1px var(--m-line), 0 10px 28px rgba(40, 60, 0, 0.35);
+  --grain-opacity: 0.025; /* design.md §5: very faint on INVERTEDRUNNER */
+}
+
+/* ------------------------------------------------------------- type voices */
+
+:root[data-style='marathon'][data-theme] body {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+:root[data-style='marathon'][data-theme] .mono,
+:root[data-style='marathon'][data-theme] code,
+:root[data-style='marathon'][data-theme] kbd {
+  font-family: var(--font-mono);
+}
+
+/* Grain over every surface; never intercepts the mouse. */
+:root[data-style='marathon'][data-theme] body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  pointer-events: none;
+  background-image: var(--grain);
+  opacity: var(--grain-opacity);
+}
+
+/* Display voice: ultra-wide heavy grotesk, uppercase, tight. */
+:root[data-style='marathon'][data-theme] .view-title {
+  gap: 10px;
+  padding-right: 26px;
+  font-family: var(--font-display);
+  font-stretch: 125%;
+  font-weight: 800;
+  font-size: 14px;
+  letter-spacing: -0.01em;
+  color: var(--m-text);
+}
+/* flat accent block before every view title */
+:root[data-style='marathon'][data-theme] .view-title::before {
+  content: '';
+  width: 9px;
+  height: 9px;
+  background: var(--m-accent);
+  flex-shrink: 0;
+  margin-left: -2px;
+}
+
+/* Labels: mono, uppercase, wide tracking. */
+:root[data-style='marathon'][data-theme] .pane-header {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: var(--m-text-dim);
+}
+:root[data-style='marathon'][data-theme] table.grid th {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--m-text-dim);
+}
+
+/* ---------------------------------------------------------------- widgets */
+
+:root[data-style='marathon'][data-theme] .btn {
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+:root[data-style='marathon'][data-theme] .btn.small {
+  font-size: 10.5px;
+}
+:root[data-style='marathon'][data-theme] .btn.secondary {
+  border-color: var(--m-line);
+}
+:root[data-style='marathon'][data-theme] .btn.danger {
+  background: var(--m-alert);
+  color: #fff;
+}
+:root[data-style='marathon'][data-theme] .btn.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--m-alert) 82%, #000);
+}
+
+:root[data-style='marathon'][data-theme] .input,
+:root[data-style='marathon'][data-theme] select.input {
+  border-radius: 4px;
+}
+
+:root[data-style='marathon'][data-theme] input[type='checkbox'] {
+  border-radius: 2px;
+}
+:root[data-style='marathon'][data-theme] input[type='checkbox']:checked::after {
+  border-color: var(--m-accent-ink);
+}
+
+:root[data-style='marathon'][data-theme] .badge {
+  border-radius: 2px;
+  font-family: var(--font-pixel);
+  font-size: 10px;
+}
+
+/* pixel cells instead of round dots */
+:root[data-style='marathon'][data-theme] .dot {
+  border-radius: 2px;
+}
+
+/* Segmented progress (design.md §5): blocks, not a smooth bar. */
+:root[data-style='marathon'][data-theme] .progress {
+  height: 4px;
+  background: var(--m-raised);
+  -webkit-mask: repeating-linear-gradient(90deg, #000 0 6px, transparent 6px 8px);
+  mask: repeating-linear-gradient(90deg, #000 0 6px, transparent 6px 8px);
+}
+
+/* ------------------------------------------------------------- workbench */
+
+:root[data-style='marathon'][data-theme] .activitybar .item.active::before {
+  width: 3px;
+}
+:root[data-style='marathon'][data-theme] .activitybar .item.active {
+  background: color-mix(in srgb, var(--m-accent) 8%, transparent);
+}
+
+:root[data-style='marathon'][data-theme] .statusbar,
+:root[data-style='marathon'][data-theme] .statusbar .item {
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+:root[data-style='marathon'][data-theme] .tab.active::after {
+  height: 2px;
+}
+
+/* Hairline HUD furniture: a 1px crosshair in the top-right of each view. */
+:root[data-style='marathon'][data-theme] .workbench .view {
+  position: relative;
+}
+:root[data-style='marathon'][data-theme] .workbench .view::after {
+  content: '';
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  width: 11px;
+  height: 11px;
+  pointer-events: none;
+  background:
+    linear-gradient(var(--m-muted), var(--m-muted)) center / 1px 100% no-repeat,
+    linear-gradient(var(--m-muted), var(--m-muted)) center / 100% 1px no-repeat;
+}
+
+/* Device panels: pixel-font port IDs, labelled field chips. */
+:root[data-style='marathon'][data-theme] .panel .port {
+  font-family: var(--font-pixel);
+  font-weight: 400;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+}
+:root[data-style='marathon'][data-theme] .panel .chip .k {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+}
+
+/* ---------------------------------------------------- dialogs and toasts */
+
+:root[data-style='marathon'][data-theme] .backdrop {
+  background: rgba(0, 0, 0, 0.55);
+}
+
+/* Notched "account report" ticket: angled tabs cut into both side edges,
+   accent bar on top, ruler ticks under it. */
+:root[data-style='marathon'][data-theme] .dialog {
+  border: none;
+  border-radius: 0;
+  border-top: 3px solid var(--m-accent);
+  padding: 20px 26px 18px;
+  background:
+    repeating-linear-gradient(90deg, var(--m-line) 0 1px, transparent 1px 10px) top / 100% 5px
+      no-repeat,
+    var(--m-panel);
+  clip-path: polygon(
+    0 0,
+    100% 0,
+    100% calc(50% - 16px),
+    calc(100% - 9px) calc(50% - 7px),
+    calc(100% - 9px) calc(50% + 7px),
+    100% calc(50% + 16px),
+    100% 100%,
+    0 100%,
+    0 calc(50% + 16px),
+    9px calc(50% + 7px),
+    9px calc(50% - 7px),
+    0 calc(50% - 16px)
+  );
+}
+/* Serif "event" voice: one headline per screen. */
+:root[data-style='marathon'][data-theme] .dialog .title {
+  font-family: var(--font-serif);
+  font-weight: 400;
+  font-size: 26px;
+  line-height: 1.1;
+  margin-bottom: 8px;
+}
+
+/* Toast: solid accent square + message. */
+:root[data-style='marathon'][data-theme] .toast {
+  border-radius: 0;
+  border-color: var(--m-line);
+  align-items: center;
+}
+:root[data-style='marathon'][data-theme] .toast .codicon:first-child {
+  margin-top: 0;
+  padding: 7px;
+  background: var(--m-signal);
+  color: var(--m-bg);
+}
+:root[data-style='marathon'][data-theme] .toast.error .codicon:first-child {
+  background: var(--m-alert);
+  color: #fff;
+}
+
+/* Settings sections use the display voice. */
+:root[data-style='marathon'][data-theme] .settings-body h2 {
+  font-family: var(--font-display);
+  font-stretch: 125%;
+  font-weight: 800;
+  font-size: 16px;
+  text-transform: uppercase;
+  letter-spacing: -0.01em;
+}

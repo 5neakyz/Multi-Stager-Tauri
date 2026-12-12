@@ -16,6 +16,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::device::manager::DeviceManager;
 use crate::device::{DeviceEvents, DeviceView};
+use crate::devlog::{self, DevLogEntry, DevLogStatus};
 use crate::events::{self, TerminalChunk};
 use crate::logger::{self, LogEntry};
 use crate::parsing::fields::ScreenFields;
@@ -73,6 +74,8 @@ pub struct AppSnapshot {
     pub run: Option<RunView>,
     pub tracker: Vec<TrackerRow>,
     pub logs: Vec<LogEntry>,
+    pub dev_log_status: DevLogStatus,
+    pub dev_logs: Vec<DevLogEntry>,
     pub commands: Vec<CommandView>,
 }
 
@@ -118,6 +121,8 @@ impl AppState {
             run: self.run.lock().unwrap().as_ref().map(|r| r.snapshot()),
             tracker: self.tracker.rows(),
             logs: logger::recent(),
+            dev_log_status: devlog::status(),
+            dev_logs: devlog::recent(),
             commands: commands::list(),
         }
     }
@@ -201,6 +206,75 @@ impl AppState {
         );
     }
 
+    pub fn emit_dev_log_status(&self) {
+        let _ = self.app.emit(events::DEVLOG, devlog::status());
+    }
+
+    /// Start / stop dev log recording, in the current log folder. Recording
+    /// is not saved: it is off after every launch.
+    pub fn set_dev_log_recording(&self, on: bool) -> Result<(), String> {
+        let dir = logger::path()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| self.data_dir.clone());
+        let version = self.app.package_info().version.to_string();
+        devlog::set_enabled(on, &dir, &version)?;
+        if on {
+            self.log_dev_session_start();
+        }
+        self.emit_dev_log_status();
+        Ok(())
+    }
+
+    /// Context at the top of a dev log session: what is connected and how.
+    fn log_dev_session_start(&self) {
+        let s = self.settings.lock().unwrap().clone();
+        let steps: Vec<String> = s
+            .steps
+            .iter()
+            .filter(|st| st.enabled)
+            .map(|st| {
+                format!(
+                    "{} = {}",
+                    st.label,
+                    st.path.as_deref().unwrap_or("(no file)")
+                )
+            })
+            .collect();
+        let devices: Vec<String> = self
+            .device_views()
+            .iter()
+            .map(|d| {
+                format!(
+                    "{} {:?}{}",
+                    d.port,
+                    d.state,
+                    if d.simulated { " (simulated)" } else { "" }
+                )
+            })
+            .collect();
+        devlog::record(
+            devlog::Kind::App,
+            None,
+            "devlog",
+            format!(
+                "Connected: {}\nSteps: {}\nAfter-staging: {:?}; after-run screen: {:?}; broadcast: {}",
+                if devices.is_empty() {
+                    "none".into()
+                } else {
+                    devices.join(", ")
+                },
+                if steps.is_empty() {
+                    "none".into()
+                } else {
+                    steps.join("; ")
+                },
+                s.post_staging,
+                s.after_run_screen,
+                s.broadcast
+            ),
+        );
+    }
+
     /// Move the log file to `dir` (`None` = shared default, ProgramData). The setting is
     /// only saved once the new file is open.
     pub fn set_log_dir(&self, dir: Option<String>) -> Result<(), String> {
@@ -213,6 +287,10 @@ impl AppState {
         }
         let file = folder.join(logger::FILE_NAME);
         logger::set_path(&file)?;
+        if let Err(e) = devlog::set_dir(&folder) {
+            logger::warn("app", e);
+        }
+        self.emit_dev_log_status();
         self.with_settings(|s| {
             s.log_dir = dir;
             Ok(())

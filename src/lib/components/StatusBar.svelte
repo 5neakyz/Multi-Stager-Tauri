@@ -3,6 +3,7 @@
   // Elapsed time is derived from Rust's run.startedAt; the 1 s tick is purely
   // presentational.
   import { onMount } from 'svelte';
+  import { getCurrentWindow } from '@tauri-apps/api/window';
   import { api } from '$lib/api';
   import { app, readyCount } from '$lib/state/app.svelte';
   import { bytes, hms, percent } from '$lib/format';
@@ -26,6 +27,16 @@
   );
 
   const go = (v: string) => api.updateSettings({ activeView: v });
+
+  // Resize grip in the bottom-right corner: hands the drag to the OS, so it
+  // resizes exactly like the window border (min size from tauri.conf.json).
+  function startResize(e: PointerEvent) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    getCurrentWindow()
+      .startResizeDragging('SouthEast')
+      .catch(() => {});
+  }
 </script>
 
 <footer class="statusbar" class:running>
@@ -61,6 +72,11 @@
     {/if}
   </div>
   <div class="side">
+    {#if app.devLog.recording}
+      <button class="item" title="Dev log is recording: open the Dev Log view" onclick={() => go('devlog')}>
+        <i class="codicon codicon-record rec"></i> Recording
+      </button>
+    {/if}
     {#if app.settings.simulatorEnabled}
       <span class="item static" title="Simulated units are listed as SIM ports">
         <i class="codicon codicon-beaker"></i> Simulator
@@ -76,10 +92,28 @@
     </button>
     <span class="item static">115200 8N1</span>
     <span class="item static">v{app.version}</span>
+    <div
+      class="grip"
+      title="Drag to resize the window"
+      role="presentation"
+      onpointerdown={startResize}
+    >
+      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+        <rect x="8" y="0" width="2" height="2" />
+        <rect x="4" y="4" width="2" height="2" />
+        <rect x="8" y="4" width="2" height="2" />
+        <rect x="0" y="8" width="2" height="2" />
+        <rect x="4" y="8" width="2" height="2" />
+        <rect x="8" y="8" width="2" height="2" />
+      </svg>
+    </div>
   </div>
 </footer>
 
 <style>
+  .rec {
+    color: var(--fail-fg);
+  }
   .statusbar {
     height: 22px;
     flex-shrink: 0;
@@ -120,5 +154,27 @@
   }
   .item.static {
     cursor: default;
+  }
+  /* Window resize grip, flush with the bottom-right corner. */
+  .side:last-child {
+    padding-right: 0;
+  }
+  .grip {
+    display: flex;
+    align-items: flex-end;
+    justify-content: flex-end;
+    width: 22px;
+    margin-left: 4px;
+    padding: 0 3px 3px 0;
+    cursor: nwse-resize;
+    color: inherit;
+    opacity: 0.55;
+  }
+  .grip:hover {
+    opacity: 1;
+    background: var(--statusbar-hover);
+  }
+  .grip svg {
+    fill: currentColor;
   }
 </style>

@@ -31,8 +31,8 @@ pub fn sort_names(names: &mut [String]) {
     names.sort_by_key(|n| sort_key(n));
 }
 
-/// Enumerate real ports, plus `SIM1..SIMn` when the simulator is enabled.
-pub fn list(sim_count: u8) -> Result<Vec<PortInfo>, String> {
+/// Enumerate real ports, plus one `SIMn` per configured simulated device.
+pub fn list(sims: &[sim::SimDevice]) -> Result<Vec<PortInfo>, String> {
     let mut out: Vec<PortInfo> = serialport::available_ports()
         .map_err(|e| format!("cannot list serial ports: {e}"))?
         .into_iter()
@@ -64,10 +64,10 @@ pub fn list(sim_count: u8) -> Result<Vec<PortInfo>, String> {
         })
         .collect();
 
-    for i in 1..=sim_count as u32 {
+    for d in sims {
         out.push(PortInfo {
-            name: format!("SIM{i}"),
-            description: sim::describe(i),
+            name: d.port(),
+            description: sim::describe(d),
             simulated: true,
             usb_vid: None,
             usb_pid: None,

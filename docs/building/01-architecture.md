@@ -99,15 +99,17 @@ Other threads talk to a device through `DeviceHandle`:
 | Settings + step list (+ selected ports, theme, active view…) | `<app data>/settings.json` | every change (write-then-rename) |
 | Log | `<log folder>/multi-stager.log`, rotated each launch and at 5 MiB → `.log.1` → `.log.2` (max 15 MiB total) | every line |
 | Tracker | `<app data>/tracker_log.csv` or a chosen path; past 5,000 rows the oldest move to `tracker_log_archive_<stamp>.csv` (4,000 kept) | every qualifying upsert |
+| Dev log (opt-in) | `<log folder>/multi-stager-dev.log`, new file each time recording starts, rotated at 10 MiB, 3 backups (max 40 MiB) | TX, screen changes, parsed fields, log lines |
 
 Everything else is bounded in memory: terminal history 512 KiB per device,
-log buffer 5,000 entries (Logs view renders the last 2,000).
+log buffer 5,000 entries (Logs view renders the last 2,000), dev log buffer
+3,000 entries (Dev Log view renders the last 1,500).
 
 `<app data>` on Windows is `%APPDATA%\com.sneak.tauri-multi-stager` (per user).
-Settings → *Open data folder* opens it.
+Settings → General → *Data folder* opens it.
 
 `<log folder>` defaults to `C:\ProgramData\Multi-Stager\logs`, shared by every
-Windows user of the PC; Settings → *Log file* can move it. When the app creates
+Windows user of the PC; Settings → General → *Log file* can move it. When the app creates
 that folder it grants `BUILTIN\Users` Modify (`icacls … (OI)(CI)M`), because
 ProgramData files are otherwise read-only to everyone but their creator. If the
 log can't be opened at launch, it falls back to `<app data>`.

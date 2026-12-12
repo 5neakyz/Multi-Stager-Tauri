@@ -1,11 +1,35 @@
 <script lang="ts">
   // In-app help (U-9) — replaces help_menu.py / doc.html / the root README notes.
+  // Two editor-style tabs: the operator guide and the changelog. The open tab
+  // is a view pref (ui.svelte.ts), so it survives switching views.
   import { app } from '$lib/state/app.svelte';
+  import { ui } from '$lib/state/ui.svelte';
   import { changelog, inline } from '$lib/changelog';
+
+  const tabs = [
+    { id: 'guide', label: 'Guide', icon: 'codicon-book' },
+    { id: 'changelog', label: 'Changelog', icon: 'codicon-history' },
+  ] as const;
 </script>
 
 <div class="view-title"><span>Help</span></div>
 
+<div class="tabstrip" role="tablist">
+  {#each tabs as t (t.id)}
+    <button
+      class="tab"
+      class:active={ui.helpTab === t.id}
+      role="tab"
+      aria-selected={ui.helpTab === t.id}
+      onclick={() => (ui.helpTab = t.id)}
+    >
+      <i class="codicon {t.icon}"></i>
+      {t.label}
+    </button>
+  {/each}
+</div>
+
+{#if ui.helpTab === 'guide'}
 <article class="body selectable">
   <h1>Multi-Stager <span class="muted">v{app.version}</span></h1>
   <p>Stage several ML telematics units at once over serial (115200 8N1, XMODEM-1K).</p>
@@ -84,10 +108,16 @@
   <ul>
     <li><i>Port in use by another application</i>: close Tera Term / PuTTY on that port.</li>
     <li>Everything (steps, files, order, theme, selected ports) is remembered between sessions.</li>
-    <li>No hardware? Settings → Simulator adds <code>SIM</code> ports.</li>
+    <li>No hardware? Settings → Dev → Simulator adds <code>SIM</code> ports.</li>
+    <li>
+      Change the look in Settings → Appearance. The Runner Terminal themes are heavily inspired by
+      Bungie's <i>Marathon</i> and are not an original design.
+    </li>
   </ul>
-
-  <h2 id="changelog">Changelog</h2>
+</article>
+{:else}
+<article class="body selectable">
+  <h1>Changelog <span class="muted">current v{app.version}</span></h1>
   {#each changelog as rel (rel.version)}
     <h3>
       {rel.version === 'Unreleased' ? 'Unreleased' : `v${rel.version}`}
@@ -106,14 +136,15 @@
     {/each}
   {/each}
 </article>
+{/if}
 
 <style>
   .body {
     flex: 1;
     overflow: auto;
-    padding: 0 28px 40px;
-    border-top: 1px solid var(--border);
-    max-width: 900px;
+    /* Centred 900px column; the scroll container stays full width so the
+       scrollbar is at the window edge. */
+    padding: 0 max(28px, calc((100% - 900px) / 2)) 40px;
     line-height: 1.6;
   }
   h1 {

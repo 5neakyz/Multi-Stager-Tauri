@@ -14,6 +14,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::connection;
 use crate::device::DeviceState;
+use crate::devlog;
 use crate::events;
 use crate::logger;
 use crate::protocol::commands::{self as cmd_table, CommandId};
@@ -21,6 +22,7 @@ use crate::protocol::keyboard;
 use crate::protocol::timing::KEY_GAP;
 use crate::run;
 use crate::serial::ports::{self, PortInfo};
+use crate::serial::sim::SimDevice;
 use crate::settings::{AfterRunScreen, Settings, Step, StepKind, Theme, ViewMode};
 use crate::state::{AppSnapshot, AppState};
 
@@ -35,15 +37,12 @@ pub fn get_snapshot(st: State<'_, AppState>) -> AppSnapshot {
 
 #[tauri::command]
 pub fn refresh_ports(st: State<'_, AppState>) -> Res<Vec<PortInfo>> {
-    let sim = {
+    let sims = {
         let s = st.settings.lock().unwrap();
-        if s.simulator_enabled {
-            s.simulator_count
-        } else {
-            0
-        }
+        crate::serial::sim::configure(&s.simulated_devices);
+        s.active_sim_devices().to_vec()
     };
-    let list = ports::list(sim)?;
+    let list = ports::list(&sims)?;
     *st.ports.lock().unwrap() = list.clone();
     st.emit_ports();
     Ok(list)
@@ -276,16 +275,27 @@ pub struct SettingsPatch {
     pub post_staging: Option<Vec<CommandId>>,
     pub after_run_screen: Option<AfterRunScreen>,
     pub simulator_enabled: Option<bool>,
-    pub simulator_count: Option<u8>,
+    pub dev_log: Option<bool>,
 }
 
 #[tauri::command]
 pub fn update_settings(st: State<'_, AppState>, patch: SettingsPatch) -> Res<()> {
-    let sim_changed = patch.simulator_enabled.is_some() || patch.simulator_count.is_some();
+    let sim_changed = patch.simulator_enabled.is_some();
     if patch.erase_before_firm_or_pers.is_some() || patch.post_staging.is_some() {
         ensure_no_run(&st)?;
     }
+    // Disabling the dev log also stops recording.
+    if patch.dev_log == Some(false) {
+        st.set_dev_log_recording(false)?;
+    }
     st.with_settings(|s| {
+        if let Some(v) = patch.dev_log {
+            s.dev_log = v;
+            // Its view disappears with it.
+            if !v && s.active_view == "devlog" {
+                s.active_view = "settings".into();
+            }
+        }
         if let Some(v) = patch.theme {
             s.theme = v
         }
@@ -313,9 +323,6 @@ pub fn update_settings(st: State<'_, AppState>, patch: SettingsPatch) -> Res<()>
         if let Some(v) = patch.simulator_enabled {
             s.simulator_enabled = v
         }
-        if let Some(v) = patch.simulator_count {
-            s.simulator_count = v.clamp(1, 16)
-        }
         if !s.simulator_enabled {
             s.selected_ports
                 .retain(|p| crate::serial::sim::sim_index(p).is_none());
@@ -325,6 +332,57 @@ pub fn update_settings(st: State<'_, AppState>, patch: SettingsPatch) -> Res<()>
     if sim_changed {
         refresh_ports(st)?;
     }
+    Ok(())
+}
+
+// ---- simulated devices (Settings → Dev) ----------------------------------------------
+//
+// Changes apply to a port the next time it connects (an open simulated unit
+// keeps the type / behaviour / IMEI it was opened with).
+
+fn ensure_no_run_sim(st: &AppState) -> Res<()> {
+    if st.run_active.load(std::sync::atomic::Ordering::Relaxed) {
+        Err("Simulated devices can't change during a run.".into())
+    } else {
+        Ok(())
+    }
+}
+
+/// Edit or remove simulated devices (the whole list, like `set_steps`).
+#[tauri::command]
+pub fn set_sim_devices(st: State<'_, AppState>, devices: Vec<SimDevice>) -> Res<()> {
+    ensure_no_run_sim(&st)?;
+    let removed = st.with_settings(|s| s.apply_sim_devices(devices))?;
+    for port in &removed {
+        crate::serial::sim::forget(port);
+    }
+    refresh_ports(st)?;
+    Ok(())
+}
+
+/// Add a simulated SG14 on the lowest free `SIMn`; returns its id.
+#[tauri::command]
+pub fn add_sim_device(st: State<'_, AppState>) -> Res<u32> {
+    ensure_no_run_sim(&st)?;
+    let id = st.with_settings(|s| s.add_sim_device())?;
+    refresh_ports(st)?;
+    Ok(id)
+}
+
+/// Give a simulated device a new random (Luhn-valid) IMEI.
+#[tauri::command]
+pub fn randomize_sim_imei(st: State<'_, AppState>, id: u32) -> Res<()> {
+    ensure_no_run_sim(&st)?;
+    st.with_settings(|s| {
+        let d = s
+            .simulated_devices
+            .iter_mut()
+            .find(|d| d.id == id)
+            .ok_or_else(|| format!("unknown simulated device SIM{id}"))?;
+        d.imei = crate::serial::sim::random_imei();
+        Ok(())
+    })?;
+    refresh_ports(st)?;
     Ok(())
 }
 
@@ -440,6 +498,7 @@ pub fn open_path(app: AppHandle, which: String) -> Res<()> {
     let path = match which.as_str() {
         "data" => st.data_dir.clone(),
         "log" => logger::path().ok_or("no log file")?,
+        "devlog" => devlog::path().ok_or("The dev log is not being recorded.")?,
         "tracker" => st.tracker.path(),
         _ => return Err("unknown target".into()),
     };
@@ -453,6 +512,7 @@ pub fn reveal_path(app: AppHandle, which: String) -> Res<()> {
     let st = app.state::<AppState>();
     let path = match which.as_str() {
         "log" => logger::path().ok_or("no log file")?,
+        "devlog" => devlog::path().ok_or("The dev log is not being recorded.")?,
         "tracker" => st.tracker.path(),
         _ => st.data_dir.clone(),
     };
@@ -464,6 +524,20 @@ pub fn reveal_path(app: AppHandle, which: String) -> Res<()> {
 #[tauri::command]
 pub fn clear_logs() {
     logger::clear();
+}
+
+/// Dev Log view → Record / Stop. Only while the dev log is enabled in Settings → Dev.
+#[tauri::command]
+pub fn set_dev_log_recording(st: State<'_, AppState>, on: bool) -> Res<()> {
+    if on && !st.settings.lock().unwrap().dev_log {
+        return Err("Enable the dev log in Settings → Dev first.".into());
+    }
+    st.set_dev_log_recording(on)
+}
+
+#[tauri::command]
+pub fn clear_dev_log() {
+    devlog::clear();
 }
 
 #[tauri::command]

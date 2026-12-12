@@ -13,6 +13,7 @@
 //! * `tracker`    – tracker CSV with IMEI upsert rules
 //! * `settings`   – persisted settings + step list
 //! * `logger`     – ring buffer + file + live log events
+//! * `devlog`     – opt-in diagnostic trace: TX, screen changes, parsing
 //! * `state`      – `AppState`, snapshot, emitters
 //! * `connection` / `run` – connect/probe/disconnect and the run coordinator
 //! * `commands`   – IPC surface
@@ -20,6 +21,7 @@
 mod commands;
 mod connection;
 mod device;
+mod devlog;
 mod events;
 mod logger;
 mod parsing;
@@ -129,10 +131,11 @@ pub fn run() {
                     ),
                 );
             }
+            devlog::init(app.handle().clone());
             let st = AppState::new(app.handle().clone(), data_dir, default_log_dir);
             app.manage(st);
-            // Initial port list (non-fatal if enumeration fails).
             let st = app.state::<AppState>();
+            // Initial port list (non-fatal if enumeration fails).
             if let Err(e) = commands::refresh_ports(st) {
                 logger::warn("app", e);
             }
@@ -154,6 +157,9 @@ pub fn run() {
             commands::set_step_path,
             commands::pick_step_file,
             commands::update_settings,
+            commands::set_sim_devices,
+            commands::add_sim_device,
+            commands::randomize_sim_imei,
             commands::start_run,
             commands::cancel_run,
             commands::clear_tracker,
@@ -165,6 +171,8 @@ pub fn run() {
             commands::open_path,
             commands::reveal_path,
             commands::clear_logs,
+            commands::clear_dev_log,
+            commands::set_dev_log_recording,
             commands::list_commands,
         ])
         .build(tauri::generate_context!())

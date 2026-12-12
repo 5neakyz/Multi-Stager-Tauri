@@ -6,13 +6,16 @@
 
   type Item = { id: string; icon: string; title: string };
 
-  const top: Item[] = [
+  const base: Item[] = [
     { id: 'devices', icon: 'codicon-terminal', title: 'Devices' },
     { id: 'setup', icon: 'codicon-plug', title: 'Setup — ports & staging steps' },
     { id: 'maintenance', icon: 'codicon-tools', title: 'Maintenance' },
     { id: 'tracker', icon: 'codicon-table', title: 'Tracker' },
     { id: 'logs', icon: 'codicon-output', title: 'Logs' },
   ];
+  const devLog: Item = { id: 'devlog', icon: 'codicon-debug-console', title: 'Dev Log' };
+  // The Dev Log view only exists while it is being recorded (Settings → Dev).
+  const top = $derived(app.settings.devLog ? [...base, devLog] : base);
   const bottom: Item[] = [
     { id: 'help', icon: 'codicon-question', title: 'Help' },
     { id: 'settings', icon: 'codicon-settings-gear', title: 'Settings' },

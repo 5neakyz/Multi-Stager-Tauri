@@ -13,6 +13,7 @@ run.rs          run coordinator, post-run screen + tracker capture, cancel
 events.rs       event names + TerminalChunk payload
 settings.rs     persisted Settings, Step list, StepView (file info)
 logger.rs       ring buffer + file + log://entry
+devlog.rs       opt-in dev log: TX, screen changes, parsed fields + devlog://entry
 tracker.rs      tracker CSV + upsert rules
 protocol/       timing · markers · commands (key table) · keyboard · xmodem
 serial/         ports · transport (Transport trait, SerialTransport) · sim
@@ -126,6 +127,35 @@ Ring buffer (5,000 entries) + file + `log://entry`. The file rotates on every
 launch and whenever it reaches `MAX_LOG_BYTES` (5 MiB) — keystroke logging in
 an app left open for days would otherwise grow it without limit:
 `.log` → `.log.1` → `.log.2`, oldest dropped (`LOG_BACKUPS` = 2).
+
+## devlog.rs
+
+Settings → Dev → *Enable dev log* (`Settings.devLog`, persisted) shows the Dev
+Log view; its Record / Stop button (`set_dev_log_recording`) starts and stops
+recording. Recording is runtime-only, off after every launch; every hook checks
+one atomic flag first. One timeline in
+`multi-stager-dev.log` (same folder as the main log, follows it when the log
+folder moves; a new file each time recording starts, rotated at 10 MiB, 3
+backups), a 3,000-entry ring buffer and `devlog://entry`:
+
+| Kind | Source | What |
+|---|---|---|
+| `app` | `logger::log` | every normal log line, mirrored |
+| `tx` | `Actor::write_keys`, `Actor::push` | bytes sent, control bytes spelled out (`<ESC>6`, `<^X>`); XMODEM start/result (not the blocks) |
+| `rx` | `ScreenDiffer` in the actor | screen **changes** only |
+| `parse` | actor housekeeping | merged `ScreenFields` values that changed (`imei: – → 3560…`) |
+
+`ScreenDiffer` works on the raw bytes (not the parser's `ScreenBuffer`), so it
+shows what the unit really sent. Output is split into frames at each `ESC [2J`
+(split across reads is handled). A frame is rendered to lines (`\r` → column
+0, tabs every 8, other control bytes spelled out) and recorded once the next
+clear arrives or the unit has been quiet for 300 ms. Compared with the last
+frame recorded: identical → nothing (the 1 s status refresh); same title and
+at most half the lines different → only those lines (`L5 - old` / `+ new`);
+otherwise the whole frame. A frame that differs only in dates, times or
+uptimes (`12/12/26`, `08:42:11`, `123:04:05`) is not recorded and does not
+replace the baseline, so the clock line appears with the next real change.
+When recording starts, the screen currently shown is recorded in full.
 
 ## settings.rs
 

@@ -83,7 +83,7 @@ pub fn init(app: AppHandle, log_path: &Path) -> bool {
         let _ = fs::create_dir_all(dir);
     }
     // Keep the previous session's log as `.log.1`.
-    let file = rotate_and_open(log_path);
+    let file = rotate_and_open(log_path, LOG_BACKUPS);
     let opened = file.is_some();
     *l.file.lock().unwrap() = file;
     *l.path.lock().unwrap() = Some(log_path.to_path_buf());
@@ -100,7 +100,7 @@ pub fn set_path(log_path: &Path) -> Result<(), String> {
     }
     let l = logger();
     let mut file = l.file.lock().unwrap();
-    let opened = rotate_and_open(log_path)
+    let opened = rotate_and_open(log_path, LOG_BACKUPS)
         .ok_or_else(|| format!("Cannot open log file {}", log_path.display()))?;
     *file = Some(opened);
     *l.path.lock().unwrap() = Some(log_path.to_path_buf());
@@ -115,11 +115,11 @@ fn backup(path: &Path, n: usize) -> PathBuf {
 }
 
 /// Shift `.log` → `.log.1` → … → `.log.N` (dropping the oldest) and open a
-/// fresh `.log`.
-fn rotate_and_open(path: &Path) -> Option<(File, u64)> {
+/// fresh `.log`. Also used by the dev log ([`crate::devlog`]).
+pub(crate) fn rotate_and_open(path: &Path, backups: usize) -> Option<(File, u64)> {
     if path.exists() {
-        let _ = fs::remove_file(backup(path, LOG_BACKUPS));
-        for n in (1..LOG_BACKUPS).rev() {
+        let _ = fs::remove_file(backup(path, backups));
+        for n in (1..backups).rev() {
             let _ = fs::rename(backup(path, n), backup(path, n + 1));
         }
         let _ = fs::rename(path, backup(path, 1));
@@ -150,7 +150,7 @@ pub fn log(level: Level, source: &str, message: impl Into<String>) {
             && let Some(path) = l.path.lock().unwrap().clone()
         {
             *file = None; // close before renaming (Windows)
-            *file = rotate_and_open(&path);
+            *file = rotate_and_open(&path, LOG_BACKUPS);
         }
         if let Some((f, n)) = file.as_mut() {
             let line = format!(
@@ -175,6 +175,7 @@ pub fn log(level: Level, source: &str, message: impl Into<String>) {
     if let Some(app) = l.app.get() {
         let _ = app.emit(EVENT_ENTRY, &entry);
     }
+    crate::devlog::app_line(entry.level, &entry.source, &entry.message);
 }
 
 pub fn info(source: &str, message: impl Into<String>) {
@@ -221,7 +222,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("multi-stager.log");
         for i in 0..5 {
-            let (mut f, n) = rotate_and_open(&log).unwrap();
+            let (mut f, n) = rotate_and_open(&log, LOG_BACKUPS).unwrap();
             assert_eq!(n, 0);
             writeln!(f, "session {i}").unwrap();
         }

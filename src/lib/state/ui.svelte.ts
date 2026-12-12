@@ -1,17 +1,23 @@
-// View-only preferences (log filter, tracker sort, confirm dialog).
+// View-only preferences (log filter, tracker sort, help / settings tab, confirm dialog).
 //
 // These are NOT device/run information, so they don't need to go through Rust,
 // but they are module-level so they still survive tab switches (component
 // remounts). They reset on a full reload, which is acceptable for view prefs.
 
-import type { LogLevel, TrackerRow } from '../types';
+import type { DevLogKind, LogLevel, TrackerRow } from '../types';
 
 export const ui = $state({
   logLevel: 'all' as 'all' | LogLevel,
   logSearch: '',
   logFollow: true,
+  devLogKind: 'all' as 'all' | DevLogKind,
+  devLogSource: 'all',
+  devLogSearch: '',
+  devLogFollow: true,
   trackerSort: { key: 'dateTime' as keyof TrackerRow, desc: true },
   trackerSearch: '',
+  helpTab: 'guide' as 'guide' | 'changelog',
+  settingsTab: 'general' as 'general' | 'appearance' | 'dev',
 });
 
 // ---- confirm dialog (promise based) ----------------------------------------------

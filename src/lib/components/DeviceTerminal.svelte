@@ -32,9 +32,13 @@
     };
   }
 
+  const FALLBACK_FONT = "Consolas, 'Courier New', monospace";
+  const termFont = () =>
+    getComputedStyle(document.documentElement).getPropertyValue('--term-font').trim() || FALLBACK_FONT;
+
   onMount(() => {
     const term = new Terminal({
-      fontFamily: "Consolas, 'Courier New', monospace",
+      fontFamily: FALLBACK_FONT,
       fontSize: 13,
       lineHeight: 1.1,
       scrollback: 5000,
@@ -130,10 +134,39 @@
       });
     });
     ro.observe(host);
-    const mo = new MutationObserver(() => (term.options.theme = themeFromCss()));
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    // Colours and font follow the theme. A webfont (the Runner themes use
+    // JetBrains Mono) must be loaded before xterm measures its cells, so the
+    // font is only switched once document.fonts has it; the fit then
+    // recalculates columns for the new cell width.
+    let disposed = false;
+    const applyLook = async () => {
+      term.options.theme = themeFromCss();
+      const ff = termFont();
+      if (ff === term.options.fontFamily) return;
+      try {
+        await document.fonts.load(`${term.options.fontSize}px ${ff}`);
+      } catch {
+        /* fall through: the browser falls back down the stack */
+      }
+      if (disposed || ff !== termFont()) return;
+      term.options.fontFamily = ff;
+      if (host.clientWidth > 0 && host.clientHeight > 0) {
+        try {
+          fit.fit();
+        } catch {
+          /* hidden */
+        }
+      }
+    };
+    applyLook();
+    const mo = new MutationObserver(() => applyLook());
+    mo.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'data-style'],
+    });
 
     return () => {
+      disposed = true;
       cancelAnimationFrame(raf);
       unsubscribe();
       ro.disconnect();

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::parsing::{firmware, personality};
 use crate::protocol::commands::{self, CommandId};
+use crate::serial::sim::{self, SimDevice};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -45,12 +46,21 @@ pub struct Step {
     pub enabled: bool,
 }
 
+/// Colour theme. `Dark` / `Light` / `System` are the VS Code look; the rest
+/// are the "Runner Terminal" schemes from `docs/design.md`, heavily inspired by
+/// Bungie's *Marathon* art direction (not an original design).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
     Dark,
     Light,
     System,
+    DefaultRunner,
+    GreenRunner,
+    PurpleRunner,
+    RedRunner,
+    InvertedRunner,
+    PinkRunner,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,11 +116,18 @@ pub struct Settings {
     /// Screen sent to every unit when a run finishes.
     pub after_run_screen: AfterRunScreen,
     pub simulator_enabled: bool,
-    pub simulator_count: u8,
+    /// Settings → Dev: one entry per `SIMn` port.
+    pub simulated_devices: Vec<SimDevice>,
+    /// Pre-1.2 settings stored only a count; read once to build the list.
+    #[serde(rename = "simulatorCount", skip_serializing)]
+    pub legacy_simulator_count: Option<u8>,
     /// Custom tracker CSV path; `None` = `<app data>/tracker_log.csv`.
     pub tracker_path: Option<String>,
     /// Custom log folder; `None` = the shared default (ProgramData).
     pub log_dir: Option<String>,
+    /// Settings → Dev: show the Dev Log view. Recording itself is started
+    /// there and is not saved (off after every launch).
+    pub dev_log: bool,
     pub next_custom_id: u32,
 }
 
@@ -135,7 +152,7 @@ pub fn builtin_steps() -> Vec<Step> {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            theme: Theme::Dark,
+            theme: Theme::DefaultRunner,
             view_mode: ViewMode::Grid,
             active_view: "devices".into(),
             active_device: None,
@@ -146,9 +163,11 @@ impl Default for Settings {
             post_staging: Vec::new(),
             after_run_screen: AfterRunScreen::ProductionTest,
             simulator_enabled: false,
-            simulator_count: 4,
+            simulated_devices: sim::default_devices(4),
+            legacy_simulator_count: None,
             tracker_path: None,
             log_dir: None,
+            dev_log: false,
             next_custom_id: 1,
         }
     }
@@ -156,12 +175,30 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load(path: &Path) -> Self {
-        let mut s: Settings = fs::read_to_string(path)
+        fs::read_to_string(path)
             .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+            .and_then(|t| Self::from_json(&t))
+            .unwrap_or_else(|| {
+                let mut s = Settings::default();
+                s.repair();
+                s
+            })
+    }
+
+    fn from_json(text: &str) -> Option<Self> {
+        let mut s: Settings = serde_json::from_str(text).ok()?;
+        // Old files had `simulatorCount` and no device list: rebuild the same
+        // SIM1..SIMn layout so nothing changes for the user.
+        if let Some(n) = s.legacy_simulator_count.take() {
+            let has_list = serde_json::from_str::<serde_json::Value>(text)
+                .ok()
+                .is_some_and(|v| v.get("simulatedDevices").is_some());
+            if !has_list {
+                s.simulated_devices = sim::default_devices(n.max(1));
+            }
+        }
         s.repair();
-        s
+        Some(s)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -184,8 +221,73 @@ impl Settings {
         }
         let mut seen = std::collections::HashSet::new();
         self.steps.retain(|s| seen.insert(s.id.clone()));
-        self.simulator_count = self.simulator_count.clamp(1, 16);
+        self.repair_sim_devices();
         self.set_post_staging(self.post_staging.clone());
+    }
+
+    /// Ids ≥ 1 and unique, at most [`sim::MAX_DEVICES`], valid IMEIs, sorted by id.
+    fn repair_sim_devices(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.simulated_devices
+            .retain(|d| d.id >= 1 && seen.insert(d.id));
+        self.simulated_devices.sort_by_key(|d| d.id);
+        self.simulated_devices.truncate(sim::MAX_DEVICES);
+        for d in &mut self.simulated_devices {
+            if !sim::valid_imei(&d.imei) {
+                d.imei = sim::random_imei();
+            }
+        }
+    }
+
+    /// Validate and apply a new simulated-device list from the UI (edit or
+    /// remove). Ids can't be invented here; new devices come from
+    /// [`Settings::add_sim_device`]. Returns the ports that were removed.
+    pub fn apply_sim_devices(&mut self, devices: Vec<SimDevice>) -> Result<Vec<String>, String> {
+        for d in &devices {
+            if !self.simulated_devices.iter().any(|o| o.id == d.id) {
+                return Err(format!("unknown simulated device SIM{}", d.id));
+            }
+            if !sim::valid_imei(&d.imei) {
+                return Err(format!("SIM{}: an IMEI is 15 digits", d.id));
+            }
+        }
+        let removed: Vec<String> = self
+            .simulated_devices
+            .iter()
+            .filter(|o| !devices.iter().any(|d| d.id == o.id))
+            .map(|o| o.port())
+            .collect();
+        self.simulated_devices = devices;
+        self.repair_sim_devices();
+        self.selected_ports.retain(|p| !removed.contains(p));
+        Ok(removed)
+    }
+
+    /// Add a standard SG14 on the lowest free `SIMn`, with a random IMEI.
+    pub fn add_sim_device(&mut self) -> Result<u32, String> {
+        if self.simulated_devices.len() >= sim::MAX_DEVICES {
+            return Err(format!("At most {} simulated devices.", sim::MAX_DEVICES));
+        }
+        let id = (1..)
+            .find(|i| !self.simulated_devices.iter().any(|d| d.id == *i))
+            .unwrap();
+        self.simulated_devices.push(SimDevice {
+            id,
+            model: sim::SimModel::Sg14,
+            behaviour: sim::SimBehaviour::Normal,
+            imei: sim::random_imei(),
+        });
+        self.repair_sim_devices();
+        Ok(id)
+    }
+
+    /// Simulated devices that show up as ports (none while the simulator is off).
+    pub fn active_sim_devices(&self) -> &[SimDevice] {
+        if self.simulator_enabled {
+            &self.simulated_devices
+        } else {
+            &[]
+        }
     }
 
     /// Keep only allowed post-staging commands, once each, in run order.
@@ -366,6 +468,68 @@ mod tests {
         assert_eq!(s.after_run_screen, AfterRunScreen::ProductionTest);
         assert!(s.post_staging.is_empty());
         assert!(s.log_dir.is_none());
+    }
+
+    #[test]
+    fn legacy_simulator_count_becomes_device_list() {
+        let s = Settings::from_json(r#"{"simulatorCount":6}"#).unwrap();
+        assert_eq!(s.simulated_devices.len(), 6);
+        assert_eq!(
+            s.simulated_devices[1].behaviour,
+            sim::SimBehaviour::NeedsCtrlX
+        );
+        assert_eq!(
+            s.simulated_devices[3].behaviour,
+            sim::SimBehaviour::Unresponsive
+        );
+        // Not written back.
+        assert!(
+            !serde_json::to_string(&s)
+                .unwrap()
+                .contains("simulatorCount")
+        );
+        // An explicit (even empty) list wins over a stale count.
+        let s = Settings::from_json(r#"{"simulatorCount":6,"simulatedDevices":[]}"#).unwrap();
+        assert!(s.simulated_devices.is_empty());
+    }
+
+    #[test]
+    fn sim_devices_add_edit_remove() {
+        let mut s = Settings {
+            simulated_devices: sim::default_devices(3),
+            selected_ports: vec!["SIM2".into(), "COM3".into()],
+            ..Settings::default()
+        };
+        // Remove SIM2: deselected, and the next add reuses the gap.
+        let mut list = s.simulated_devices.clone();
+        list.retain(|d| d.id != 2);
+        assert_eq!(s.apply_sim_devices(list).unwrap(), vec!["SIM2".to_string()]);
+        assert_eq!(s.selected_ports, vec!["COM3".to_string()]);
+        assert_eq!(s.add_sim_device().unwrap(), 2);
+        assert!(sim::valid_imei(&s.simulated_devices[1].imei));
+        // Edit: bad IMEI and unknown ids are rejected.
+        let mut list = s.simulated_devices.clone();
+        list[0].imei = "123".into();
+        assert!(s.apply_sim_devices(list).is_err());
+        let mut list = s.simulated_devices.clone();
+        list[0].id = 99;
+        assert!(s.apply_sim_devices(list).is_err());
+        // Cap.
+        while s.simulated_devices.len() < sim::MAX_DEVICES {
+            s.add_sim_device().unwrap();
+        }
+        assert!(s.add_sim_device().is_err());
+    }
+
+    #[test]
+    fn marathon_themes_use_lowercase_ids() {
+        let s: Settings = serde_json::from_str(r#"{"theme":"pinkrunner"}"#).unwrap();
+        assert_eq!(s.theme, Theme::PinkRunner);
+        assert_eq!(
+            serde_json::to_string(&Theme::GreenRunner).unwrap(),
+            r#""greenrunner""#
+        );
+        assert_eq!(Settings::default().theme, Theme::DefaultRunner);
     }
 
     #[test]

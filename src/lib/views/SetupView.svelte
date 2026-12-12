@@ -49,13 +49,51 @@
     save(steps().filter((s) => s.id !== id));
   }
 
-  // Drag & drop reorder (momentary UI state).
-  let dragFrom = $state<number | null>(null);
-  let dragOver = $state<number | null>(null);
-  function onDrop(i: number) {
-    if (dragFrom != null) move(dragFrom, i);
-    dragFrom = dragOver = null;
+  // Drag to reorder, by the grip (momentary UI state). Pointer events, not
+  // HTML5 drag & drop: Tauri's native file-drop handling (dragDropEnabled,
+  // on by default) swallows HTML5 drag events in WebView2 on Windows.
+  // `to` is the index the step will have after the move (move() semantics).
+  let drag = $state<{ from: number; to: number } | null>(null);
+  let listEl: HTMLDivElement;
+  const rowEls: HTMLDivElement[] = [];
+
+  function dragTarget(from: number, y: number): number {
+    let t = 0;
+    for (let j = 0; j < app.steps.length; j++) {
+      if (j === from || !rowEls[j]) continue;
+      const r = rowEls[j].getBoundingClientRect();
+      if (r.top + r.height / 2 < y) t++;
+    }
+    return t;
   }
+  function gripDown(e: PointerEvent, i: number) {
+    if (running || e.button !== 0) return;
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    drag = { from: i, to: i };
+  }
+  function gripMove(e: PointerEvent) {
+    if (!drag) return;
+    // Auto-scroll when dragging near the list's edges.
+    const r = listEl.getBoundingClientRect();
+    if (e.clientY < r.top + 24) listEl.scrollTop -= 8;
+    else if (e.clientY > r.bottom - 24) listEl.scrollTop += 8;
+    drag.to = dragTarget(drag.from, e.clientY);
+  }
+  function gripUp() {
+    if (drag && drag.to !== drag.from) move(drag.from, drag.to);
+    drag = null;
+  }
+  function gripKey(e: KeyboardEvent, i: number) {
+    if (running) return;
+    if (e.key === 'ArrowUp') move(i, i - 1);
+    else if (e.key === 'ArrowDown') move(i, i + 1);
+    else return;
+    e.preventDefault();
+  }
+  // Drop indicator: a line above row `to` when moving up, below it when moving down.
+  const lineAbove = (i: number) => !!drag && drag.to < drag.from && drag.to === i;
+  const lineBelow = (i: number) => !!drag && drag.to > drag.from && drag.to === i;
 
   const kindIcon: Record<string, string> = {
     cert: 'codicon-workspace-trusted',
@@ -199,33 +237,33 @@
     </div>
 
     <p class="hint muted">
-      Steps run top to bottom on every ready device, in parallel. Drag to reorder.
+      Steps run top to bottom on every ready device, in parallel. Drag the grip to reorder.
     </p>
 
-    <div class="list" class:locked={running}>
+    <div class="list steps-list" class:locked={running} class:dragging={!!drag} bind:this={listEl}>
       {#each app.steps as s, i (s.id)}
         <div
           class="step"
           class:disabled={!s.enabled}
-          class:over={dragOver === i && dragFrom !== i}
+          class:lifted={drag?.from === i}
+          class:line-above={lineAbove(i)}
+          class:line-below={lineBelow(i)}
           role="listitem"
-          draggable={!running}
-          ondragstart={(e) => {
-            dragFrom = i;
-            e.dataTransfer?.setData('text/plain', s.id);
-          }}
-          ondragover={(e) => {
-            e.preventDefault();
-            dragOver = i;
-          }}
-          ondragleave={() => dragOver === i && (dragOver = null)}
-          ondrop={(e) => {
-            e.preventDefault();
-            onDrop(i);
-          }}
-          ondragend={() => (dragFrom = dragOver = null)}
+          bind:this={rowEls[i]}
         >
-          <i class="codicon codicon-gripper grip" title="Drag to reorder"></i>
+          <button
+            class="grip"
+            title="Drag to reorder (or focus and use ↑ ↓)"
+            aria-label="Reorder {s.label}"
+            disabled={running}
+            onpointerdown={(e) => gripDown(e, i)}
+            onpointermove={gripMove}
+            onpointerup={gripUp}
+            onpointercancel={() => (drag = null)}
+            onkeydown={(e) => gripKey(e, i)}
+          >
+            <i class="codicon codicon-gripper"></i>
+          </button>
           <span class="num muted">{i + 1}.</span>
           <input
             type="checkbox"
@@ -237,23 +275,19 @@
           <i class="codicon {kindIcon[s.kind]} dim"></i>
 
           <div class="main">
-            <div class="line1">
-              {#if s.kind === 'custom'}
-                <input
-                  class="input label-input"
-                  value={s.label}
-                  disabled={running}
-                  onchange={(e) => patch(s.id, { label: e.currentTarget.value })}
-                />
-              {:else}
-                <span class="label">{s.label}</span>
-              {/if}
+            {#if s.kind === 'custom'}
+              <input
+                class="input label-input"
+                value={s.label}
+                disabled={running}
+                onchange={(e) => patch(s.id, { label: e.currentTarget.value })}
+              />
+            {:else}
+              <span class="label">{s.label}</span>
+            {/if}
+            <div class="fileinfo">
               {#if s.path}
-                <span
-                  class="file mono"
-                  class:missing={!s.fileExists}
-                  title={s.path}
-                >
+                <span class="file mono" class:missing={!s.fileExists} title={s.path}>
                   {s.fileName}
                 </span>
                 {#if s.fileExists}
@@ -270,6 +304,8 @@
             {/if}
           </div>
 
+          <!-- Fixed slots: buttons that don't apply are hidden, not removed, so
+               every row's controls line up whether or not a file is set. -->
           <div class="step-actions">
             <button
               class="btn secondary small"
@@ -278,17 +314,18 @@
             >
               <i class="codicon codicon-folder-opened"></i> Browse…
             </button>
-            {#if s.path}
-              <button
-                class="icon-btn"
-                title="Clear file"
-                aria-label="Clear file"
-                disabled={running}
-                onclick={() => api.setStepPath(s.id, null)}
-              >
-                <i class="codicon codicon-close"></i>
-              </button>
-            {/if}
+            <button
+              class="icon-btn"
+              class:slot-hidden={!s.path}
+              title="Clear file"
+              aria-label="Clear file"
+              aria-hidden={!s.path}
+              tabindex={s.path ? 0 : -1}
+              disabled={running || !s.path}
+              onclick={() => api.setStepPath(s.id, null)}
+            >
+              <i class="codicon codicon-close"></i>
+            </button>
             <button
               class="icon-btn"
               title="Move up"
@@ -307,20 +344,28 @@
             >
               <i class="codicon codicon-arrow-down"></i>
             </button>
-            {#if s.kind === 'custom'}
-              <button
-                class="icon-btn"
-                title="Remove step"
-                aria-label="Remove step"
-                disabled={running}
-                onclick={() => remove(s.id)}
-              >
-                <i class="codicon codicon-trash"></i>
-              </button>
-            {/if}
+            <button
+              class="icon-btn"
+              class:slot-hidden={s.kind !== 'custom'}
+              title="Remove step"
+              aria-label="Remove step"
+              aria-hidden={s.kind !== 'custom'}
+              tabindex={s.kind === 'custom' ? 0 : -1}
+              disabled={running || s.kind !== 'custom'}
+              onclick={() => remove(s.id)}
+            >
+              <i class="codicon codicon-trash"></i>
+            </button>
           </div>
         </div>
       {/each}
+      <!-- Pinned to the bottom-right of the steps box (follows the last step
+           once the list scrolls). -->
+      <div class="list-foot">
+        <button class="btn secondary small" disabled={running} onclick={() => api.addCustomStep()}>
+          <i class="codicon codicon-add"></i> Add custom file
+        </button>
+      </div>
     </div>
 
     <div class="options">
@@ -340,9 +385,6 @@
           </div>
         </span>
       </label>
-      <button class="btn secondary small" disabled={running} onclick={() => api.addCustomStep()}>
-        <i class="codicon codicon-add"></i> Add custom file
-      </button>
     </div>
 
     <div class="after">
@@ -413,6 +455,19 @@
     overflow: auto;
     padding: 4px 0;
   }
+  .steps-list {
+    display: flex;
+    flex-direction: column;
+  }
+  .steps-list > * {
+    flex-shrink: 0;
+  }
+  .list-foot {
+    margin-top: auto;
+    display: flex;
+    justify-content: flex-end;
+    padding: 8px 10px 4px;
+  }
   .list.locked {
     opacity: 0.7;
   }
@@ -461,49 +516,88 @@
     margin: 0 12px 6px;
     font-size: 12px;
   }
+  /* Fixed columns so every row lines up: grip | # | include | icon | main | actions. */
   .step {
-    display: flex;
+    display: grid;
+    grid-template-columns: 18px 20px 16px 16px minmax(0, 1fr) auto;
     align-items: center;
-    gap: 8px;
+    column-gap: 8px;
     padding: 6px 10px 6px 6px;
     border-bottom: 1px solid var(--border);
-    border-top: 2px solid transparent;
+    box-shadow: inset 0 0 0 transparent;
   }
   .step:hover {
     background: var(--bg-hover);
   }
-  .step.over {
-    border-top-color: var(--focus);
+  .step.line-above {
+    box-shadow: inset 0 2px 0 var(--focus);
+  }
+  .step.line-below {
+    box-shadow: inset 0 -2px 0 var(--focus);
+  }
+  .step.lifted {
+    opacity: 0.45;
+  }
+  .list.dragging,
+  .list.dragging * {
+    cursor: grabbing !important;
   }
   .step.disabled .main {
     opacity: 0.55;
   }
   .grip {
-    cursor: grab;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 22px;
+    padding: 0;
+    border: none;
+    border-radius: 3px;
+    background: transparent;
     color: var(--fg-dim);
+    cursor: grab;
+    touch-action: none;
+  }
+  .grip:hover:not(:disabled) {
+    color: var(--fg);
+    background: var(--statusbar-hover);
+  }
+  .grip:focus-visible {
+    outline: 1px solid var(--focus);
+  }
+  .grip:disabled {
+    cursor: default;
+    opacity: 0.4;
   }
   .num {
-    width: 18px;
     text-align: right;
     font-size: 12px;
   }
+  /* Label column has one width for built-in and custom (editable) steps, so
+     file names start at the same x on every row. */
   .main {
-    flex: 1;
     min-width: 0;
+    display: grid;
+    grid-template-columns: 150px minmax(0, 1fr);
+    align-items: center;
+    column-gap: 10px;
   }
-  .line1 {
+  .label {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .label-input {
+    width: 100%;
+    height: 22px;
+  }
+  .fileinfo {
     display: flex;
     align-items: center;
     gap: 10px;
     min-width: 0;
-  }
-  .label {
-    font-weight: 600;
-    min-width: 80px;
-  }
-  .label-input {
-    width: 140px;
-    height: 22px;
   }
   .file {
     overflow: hidden;
@@ -523,11 +617,15 @@
     align-items: center;
   }
   .detail {
+    grid-column: 2;
     font-size: 12px;
     margin-top: 2px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .slot-hidden {
+    visibility: hidden;
   }
   .step-actions {
     display: flex;

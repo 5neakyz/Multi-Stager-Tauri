@@ -1,7 +1,27 @@
 // Types mirrored from the Rust side (serde camelCase). See docs/03-ipc-contract.md.
 
-export type Theme = 'dark' | 'light' | 'system';
+export type Theme =
+  | 'dark'
+  | 'light'
+  | 'system'
+  // "Runner Terminal" schemes (docs/design.md), heavily inspired by Bungie's Marathon.
+  | 'defaultrunner'
+  | 'greenrunner'
+  | 'purplerunner'
+  | 'redrunner'
+  | 'invertedrunner'
+  | 'pinkrunner';
 export type ViewMode = 'grid' | 'tabs';
+export type SimModel = 'sg14' | 'ml30';
+export type SimBehaviour = 'normal' | 'needsCtrlX' | 'unresponsive';
+
+/** One simulated unit (Settings → Dev), served as port `SIM{id}`. */
+export interface SimDevice {
+  id: number;
+  model: SimModel;
+  behaviour: SimBehaviour;
+  imei: string;
+}
 export type AfterRunScreen = 'none' | 'productionTest' | 'status' | 'systemInfo';
 export type StepKind = 'cert' | 'firm' | 'pers' | 'ble' | 'custom';
 export type DeviceState = 'probing' | 'ready' | 'unresponsive' | 'staging' | 'error';
@@ -63,10 +83,12 @@ export interface Settings {
   postStaging: CommandId[];
   afterRunScreen: AfterRunScreen;
   simulatorEnabled: boolean;
-  simulatorCount: number;
+  simulatedDevices: SimDevice[];
   trackerPath: string | null;
   /** Custom log folder; null = shared default (ProgramData). */
   logDir: string | null;
+  /** Show the Dev Log view (recording is started there and not saved). */
+  devLog: boolean;
   nextCustomId: number;
 }
 
@@ -81,7 +103,7 @@ export type SettingsPatch = Partial<
     | 'postStaging'
     | 'afterRunScreen'
     | 'simulatorEnabled'
-    | 'simulatorCount'
+    | 'devLog'
   >
 > & { activeDevice?: string };
 
@@ -181,6 +203,26 @@ export interface LogEntry {
   message: string;
 }
 
+/** Dev log entry (Settings → Dev → Record dev log). */
+export type DevLogKind = 'app' | 'tx' | 'rx' | 'parse';
+export interface DevLogEntry {
+  seq: number;
+  time: string;
+  kind: DevLogKind;
+  /** Only for `app` entries. */
+  level: LogLevel | null;
+  source: string;
+  /** May span several lines (a recorded screen). */
+  message: string;
+}
+
+/** Dev log recording state (`state://devlog`). */
+export interface DevLogStatus {
+  recording: boolean;
+  /** The file being written; null while not recording. */
+  path: string | null;
+}
+
 export interface CommandView {
   id: CommandId;
   label: string;
@@ -203,6 +245,8 @@ export interface AppSnapshot {
   run: RunView | null;
   tracker: TrackerRow[];
   logs: LogEntry[];
+  devLogStatus: DevLogStatus;
+  devLogs: DevLogEntry[];
   commands: CommandView[];
 }
 

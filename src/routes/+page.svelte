@@ -13,6 +13,7 @@
   import MaintenanceView from '$lib/views/MaintenanceView.svelte';
   import TrackerView from '$lib/views/TrackerView.svelte';
   import LogsView from '$lib/views/LogsView.svelte';
+  import DevLogView from '$lib/views/DevLogView.svelte';
   import SettingsView from '$lib/views/SettingsView.svelte';
   import HelpView from '$lib/views/HelpView.svelte';
 
@@ -40,6 +41,8 @@
           <TrackerView />
         {:else if view === 'logs'}
           <LogsView />
+        {:else if view === 'devlog' && app.settings.devLog}
+          <DevLogView />
         {:else if view === 'settings'}
           <SettingsView />
         {:else if view === 'help'}

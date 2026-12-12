@@ -4,11 +4,17 @@
 //! behind the [`Transport`] trait so the full app — connect, alive check,
 //! erase, XMODEM, install checker, tracker — can be exercised without hardware.
 //!
-//! Behaviour per port index (see `docs/05-simulator.md`):
-//! * `SIM2`  – ML30-3.17-like: after a firmware download it waits for `Ctrl X`
-//!   (or 10 s) before installing; `Esc` aborts the install.
-//! * `SIM4`  – unresponsive (models a low-voltage unit): never draws a menu.
-//! * others  – standard SG14-like unit.
+//! Each `SIMn` port is configured in Settings → Dev (see `docs/05-simulator.md`):
+//! a device type (the model banner / BT-name family), a behaviour and an IMEI.
+//! Behaviours:
+//! * `Normal`       – standard unit.
+//! * `NeedsCtrlX`   – ML30-3.17-like: after a firmware download it waits for
+//!   `Ctrl X` (or 10 s) before installing; `Esc` aborts the install.
+//! * `Unresponsive` – models a low-voltage unit: never draws a menu.
+//!
+//! The settings list is pushed here with [`configure`]. A port that isn't
+//! configured (tests) falls back to the original fixed layout: `SIM2` needs
+//! Ctrl X, `SIM4` is unresponsive, the rest are standard SG14s.
 //!
 //! Persistent "flash" (firmware version, server IP, personality version) is kept
 //! per port for the lifetime of the app, so reconnecting shows staged values.
@@ -20,6 +26,8 @@ use std::io;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
+
 use super::transport::Transport;
 use crate::parsing::personality;
 use crate::protocol::xmodem::{self, ACK, CAN, EOT, NAK, PAD, SOH, STX};
@@ -27,31 +35,169 @@ use crate::protocol::xmodem::{self, ACK, CAN, EOT, NAK, PAD, SOH, STX};
 const ESC: u8 = 0x1B;
 const CTRL_X: u8 = 0x18;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SimKind {
-    Standard,
+/// Most simulated devices at once.
+pub const MAX_DEVICES: usize = 16;
+
+/// Device type: decides the model banner and the BT-name family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SimModel {
+    Sg14,
+    Ml30,
+}
+
+impl SimModel {
+    /// Family string the unit prints (banner, Status screen, BT name).
+    pub fn family(self) -> &'static str {
+        match self {
+            SimModel::Sg14 => "SG14",
+            SimModel::Ml30 => "MTU4",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            SimModel::Sg14 => "SG14",
+            SimModel::Ml30 => "ML30 (MTU4)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SimBehaviour {
+    Normal,
     NeedsCtrlX,
     Unresponsive,
 }
 
-pub fn kind_for(index: u32) -> SimKind {
-    match index {
-        2 => SimKind::NeedsCtrlX,
-        4 => SimKind::Unresponsive,
-        _ => SimKind::Standard,
+/// One simulated unit, port `SIM{id}`. Persisted in settings.json.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SimDevice {
+    pub id: u32,
+    pub model: SimModel,
+    pub behaviour: SimBehaviour,
+    pub imei: String,
+}
+
+impl SimDevice {
+    pub fn port(&self) -> String {
+        format!("SIM{}", self.id)
     }
+
+    /// The original fixed layout for `SIM{id}`: SIM2 an ML30 needing Ctrl X,
+    /// SIM4 unresponsive, the rest standard SG14s; IMEI `3500000000{id:05}`.
+    pub fn legacy(id: u32) -> Self {
+        let (model, behaviour) = match id {
+            2 => (SimModel::Ml30, SimBehaviour::NeedsCtrlX),
+            4 => (SimModel::Sg14, SimBehaviour::Unresponsive),
+            _ => (SimModel::Sg14, SimBehaviour::Normal),
+        };
+        Self {
+            id,
+            model,
+            behaviour,
+            imei: format!("3500000000{id:05}"),
+        }
+    }
+}
+
+/// Default list: `SIM1..SIM{n}` in the original layout.
+pub fn default_devices(n: u8) -> Vec<SimDevice> {
+    (1..=n.min(MAX_DEVICES as u8) as u32)
+        .map(SimDevice::legacy)
+        .collect()
+}
+
+/// A fresh 15-digit IMEI with a valid Luhn check digit (TAC prefix `35`).
+pub fn random_imei() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut digits = String::from("35");
+    while digits.len() < 14 {
+        // RandomState is randomly keyed per instance: a cheap, dependency-free
+        // source that is plenty for simulated serial numbers.
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0),
+        );
+        for c in h.finish().to_string().chars().rev() {
+            if digits.len() < 14 {
+                digits.push(c);
+            }
+        }
+    }
+    let check = luhn_check_digit(&digits);
+    digits.push(char::from(b'0' + check));
+    digits
+}
+
+/// Luhn check digit for a string of decimal digits.
+pub fn luhn_check_digit(digits: &str) -> u8 {
+    let sum: u32 = digits
+        .bytes()
+        .rev()
+        .enumerate()
+        .map(|(i, b)| {
+            let d = (b - b'0') as u32;
+            if i % 2 == 0 {
+                let x = d * 2;
+                if x > 9 { x - 9 } else { x }
+            } else {
+                d
+            }
+        })
+        .sum();
+    ((10 - sum % 10) % 10) as u8
+}
+
+pub fn valid_imei(imei: &str) -> bool {
+    imei.len() == 15 && imei.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Current Settings → Dev list, keyed by id. Read when a port opens.
+static DEVICES: LazyLock<Mutex<HashMap<u32, SimDevice>>> = LazyLock::new(Default::default);
+
+/// Replace the configured simulated devices (called on load and every change).
+pub fn configure(devices: &[SimDevice]) {
+    let mut map = DEVICES.lock().unwrap();
+    map.clear();
+    map.extend(devices.iter().map(|d| (d.id, d.clone())));
+}
+
+fn device_for(id: u32) -> SimDevice {
+    DEVICES
+        .lock()
+        .unwrap()
+        .get(&id)
+        .cloned()
+        .unwrap_or_else(|| SimDevice::legacy(id))
+}
+
+/// Drop a removed device's "flash", so a later device on the same port
+/// starts factory-fresh.
+pub fn forget(port: &str) {
+    FLASH.lock().unwrap().remove(port);
 }
 
 pub fn sim_index(name: &str) -> Option<u32> {
     name.strip_prefix("SIM")?.parse().ok()
 }
 
-pub fn describe(index: u32) -> String {
-    match kind_for(index) {
-        SimKind::Standard => "Simulated unit (SG14)".into(),
-        SimKind::NeedsCtrlX => "Simulated unit (ML30 3.17 — needs Ctrl X)".into(),
-        SimKind::Unresponsive => "Simulated unit (unresponsive / low voltage)".into(),
-    }
+/// Port-list description, e.g. `Simulated SG14 · needs Ctrl X`.
+pub fn describe(d: &SimDevice) -> String {
+    let b = match d.behaviour {
+        SimBehaviour::Normal => "",
+        SimBehaviour::NeedsCtrlX => " · needs Ctrl X",
+        SimBehaviour::Unresponsive => " · unresponsive (low voltage)",
+    };
+    format!(
+        "Simulated {}{b} · IMEI …{}",
+        d.model.label(),
+        &d.imei[d.imei.len().saturating_sub(6)..]
+    )
 }
 
 /// What survives a disconnect/reconnect ("flash memory").
@@ -114,7 +260,7 @@ enum SimEvent {
 pub struct SimTransport {
     name: String,
     index: u32,
-    kind: SimKind,
+    kind: SimBehaviour,
     family: &'static str,
     imei: String,
     iccid: String,
@@ -131,7 +277,7 @@ pub struct SimTransport {
 
 impl SimTransport {
     pub fn new(name: &str, index: u32) -> Self {
-        let kind = kind_for(index);
+        let dev = device_for(index);
         let flash = FLASH
             .lock()
             .unwrap()
@@ -141,13 +287,9 @@ impl SimTransport {
         Self {
             name: name.to_string(),
             index,
-            kind,
-            family: if kind == SimKind::NeedsCtrlX {
-                "MTU4"
-            } else {
-                "SG14"
-            },
-            imei: format!("3500000000{index:05}"),
+            kind: dev.behaviour,
+            family: dev.model.family(),
+            imei: dev.imei.clone(),
             iccid: format!("8944000000000{index:07}"),
             out: VecDeque::new(),
             scheduled: Vec::new(),
@@ -277,7 +419,7 @@ impl SimTransport {
     // ---- key handling -----------------------------------------------------------
 
     fn on_byte(&mut self, b: u8) {
-        if self.kind == SimKind::Unresponsive {
+        if self.kind == SimBehaviour::Unresponsive {
             return;
         }
         if matches!(self.mode, Mode::Download(_)) {
@@ -491,7 +633,7 @@ impl SimTransport {
 
         let version = find_version(&payload).unwrap_or_else(|| self.flash.fw_version.clone());
         let size = payload.len();
-        if self.kind == SimKind::NeedsCtrlX {
+        if self.kind == SimBehaviour::NeedsCtrlX {
             self.emit(&format!(
                 "Firmware: V {version} Size={size} replacing..\r\n10 secs to press 'Esc' and quit serial download and fake OTA. 'Ctrl X' to stop waiting...\r\n"
             ));
@@ -758,6 +900,42 @@ mod tests {
         let mut sim = SimTransport::new("SIMT4", 4);
         sim.write_all(&[ESC]).unwrap();
         assert!(drain(&mut sim, Duration::from_millis(30)).is_empty());
+    }
+
+    #[test]
+    fn luhn_and_random_imei() {
+        // Well-known example IMEI 49015420323751-8.
+        assert_eq!(luhn_check_digit("49015420323751"), 8);
+        for _ in 0..50 {
+            let imei = random_imei();
+            assert!(valid_imei(&imei), "{imei}");
+            assert!(imei.starts_with("35"));
+            assert_eq!(luhn_check_digit(&imei[..14]), imei.as_bytes()[14] - b'0');
+        }
+        assert_ne!(random_imei(), random_imei());
+    }
+
+    #[test]
+    fn configured_device_sets_type_behaviour_and_imei() {
+        // Id 77 is not used by any other test (they rely on the legacy fallback).
+        configure(&[SimDevice {
+            id: 77,
+            model: SimModel::Ml30,
+            behaviour: SimBehaviour::Normal,
+            imei: "351234567890128".into(),
+        }]);
+        let mut sim = SimTransport::new("SIM77", 77);
+        assert_eq!(sim.family, "MTU4");
+        assert_eq!(sim.kind, SimBehaviour::Normal);
+        sim.write_all(&[ESC, b'4']).unwrap();
+        let out = drain(&mut sim, Duration::from_millis(60));
+        assert!(out.contains("351234567890128"), "{out}");
+        assert!(out.contains("MTU4-890128"), "{out}");
+        // Unconfigured ids keep the original layout.
+        assert_eq!(
+            SimTransport::new("SIM4", 4).kind,
+            SimBehaviour::Unresponsive
+        );
     }
 
     #[test]

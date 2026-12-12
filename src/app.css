@@ -1,7 +1,8 @@
 /*
  * VS Code look & feel: colour tokens from the default "Dark Modern" / "Light Modern"
  * themes, Segoe UI 13px, codicons. Components only use these variables.
- * The theme is chosen in Rust settings and applied as <html data-theme="...">.
+ * The theme is chosen in Rust settings and applied as <html data-theme="..." data-style="...">.
+ * The Runner Terminal (Marathon-inspired) themes override these tokens in marathon.css.
  */
 
 :root,
@@ -58,6 +59,7 @@
   --term-fg: #cccccc;
   --term-cursor: #aeafad;
   --term-selection: rgba(38, 79, 120, 0.7);
+  --term-font: Consolas, 'Courier New', monospace;
 }
 
 :root[data-theme='light'] {
@@ -283,6 +285,48 @@ input[type='checkbox']:focus-visible {
 input[type='checkbox']:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+/* ---- editor-style tabs (Help, Settings) ---- */
+.tabstrip {
+  display: flex;
+  height: 35px;
+  background: var(--bg-tab-inactive);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px;
+  border: none;
+  border-right: 1px solid var(--border);
+  background: var(--bg-tab-inactive);
+  color: var(--fg-muted);
+  cursor: pointer;
+  position: relative;
+}
+.tab:hover {
+  color: var(--fg);
+}
+.tab.active {
+  background: var(--bg-tab-active);
+  color: var(--fg-strong);
+}
+.tab.active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 1px;
+  background: var(--accent);
+}
+.tab:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
 }
 
 /* ---- section headers (VS Code side bar pane headers) ---- */

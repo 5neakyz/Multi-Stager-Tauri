@@ -15,6 +15,8 @@ pub const TRACKER: &str = "state://tracker";
 pub const CONNECTING: &str = "state://connecting";
 /// `{ logPath, trackerPath }` after either file moves.
 pub const PATHS: &str = "state://paths";
+/// `DevLogStatus` when dev log recording starts / stops or its file moves.
+pub const DEVLOG: &str = "state://devlog";
 
 pub const TERMINAL_DATA: &str = "terminal://data";
 pub const TERMINAL_CLEARED: &str = "terminal://cleared";

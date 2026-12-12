@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use super::history::ClearHomeFilter;
 use super::{DeviceCmd, DeviceEvents, DeviceShared, ProgressFn};
+use crate::devlog::{self, Kind, ScreenDiffer};
 use crate::parsing::fields::{self, ScreenFields};
 use crate::protocol::markers::DOWNLOAD_PROMPT_LOWER;
 use crate::protocol::timing::*;
@@ -41,6 +42,8 @@ pub struct Actor {
     last_change: Instant,
     last_parse: Instant,
     last_fields: ScreenFields,
+    /// Dev log: records screen changes only.
+    differ: ScreenDiffer,
 }
 
 impl Actor {
@@ -69,6 +72,7 @@ impl Actor {
             last_change: now,
             last_parse: now,
             last_fields: ScreenFields::default(),
+            differ: ScreenDiffer::default(),
         }
     }
 
@@ -142,6 +146,7 @@ impl Actor {
     }
 
     fn write_keys(&mut self, bytes: &[u8], gap: Duration) -> Result<(), String> {
+        devlog::tx(&self.port, bytes, gap);
         if gap.is_zero() {
             return self
                 .transport
@@ -160,6 +165,9 @@ impl Actor {
     fn ingest(&mut self, bytes: &[u8]) {
         // Screen model/parsing get the raw bytes; the terminal display stream
         // gets cursor-home after each clear (see ClearHomeFilter).
+        for screen in self.differ.feed(bytes, devlog::enabled()) {
+            devlog::record(Kind::Rx, None, &self.port, screen);
+        }
         let display = self.clear_home.apply(bytes);
         let offset = {
             let mut s = self.shared.lock().unwrap();
@@ -183,6 +191,20 @@ impl Actor {
             self.last_emit = now;
         }
 
+        let screen = if force {
+            if devlog::enabled() {
+                self.differ.finish()
+            } else {
+                None
+            }
+        } else {
+            self.differ
+                .poll(now, devlog::SCREEN_QUIET, devlog::enabled())
+        };
+        if let Some(screen) = screen {
+            devlog::record(Kind::Rx, None, &self.port, screen);
+        }
+
         let generation = self.shared.lock().unwrap().screen.generation();
         if generation != self.seen_gen {
             self.seen_gen = generation;
@@ -194,7 +216,18 @@ impl Actor {
         {
             let text = self.shared.lock().unwrap().screen.text();
             let parsed = fields::parse(&text);
-            let changed = self.shared.lock().unwrap().fields.merge_from(&parsed);
+            let (changed, learned) = {
+                let mut s = self.shared.lock().unwrap();
+                let before = devlog::enabled().then(|| s.fields.clone());
+                let changed = s.fields.merge_from(&parsed);
+                let learned = before
+                    .filter(|_| changed)
+                    .map(|b| devlog::field_changes(&b, &s.fields));
+                (changed, learned)
+            };
+            if let Some(learned) = learned {
+                devlog::record(Kind::Parse, None, &self.port, learned.join("\n"));
+            }
             self.parsed_gen = generation;
             self.last_parse = now;
             self.last_fields = parsed;
@@ -267,6 +300,22 @@ impl Actor {
         };
 
         // 4. XMODEM-1K. The actor owns the port, so nothing else can read the ACKs.
+        let started = Instant::now();
+        devlog::record(
+            Kind::Tx,
+            None,
+            &self.port,
+            format!(
+                "XMODEM-1K send: {} bytes, {} (receiver ready after {} ms)",
+                data.len(),
+                if mode == ChecksumMode::Crc16 {
+                    "CRC-16, unit sent 'C'"
+                } else {
+                    "checksum, unit sent NAK"
+                },
+                start.elapsed().as_millis()
+            ),
+        );
         let cfg = XmodemConfig {
             ack_timeout: XMODEM_ACK_TIMEOUT,
             retries: XMODEM_RETRIES,
@@ -280,6 +329,21 @@ impl Actor {
             &mut *progress,
         );
 
+        devlog::record(
+            Kind::Tx,
+            None,
+            &self.port,
+            match &result {
+                Ok(n) => format!(
+                    "XMODEM-1K done: {n} bytes in {} ms",
+                    started.elapsed().as_millis()
+                ),
+                Err(e) => format!(
+                    "XMODEM-1K failed after {} ms: {e}",
+                    started.elapsed().as_millis()
+                ),
+            },
+        );
         // Only post-transfer output may satisfy the install checker.
         self.shared.lock().unwrap().screen.reset();
         result.map_err(|e| e.to_string())
