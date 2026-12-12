@@ -7,6 +7,7 @@
   // is the in-progress drag, which is momentary by nature.
   import { api } from '$lib/api';
   import { app, isRunning } from '$lib/state/app.svelte';
+  import { confirm } from '$lib/state/ui.svelte';
   import { bytes, stateLabel } from '$lib/format';
   import type { AfterRunScreen, CommandId, Step, StepView } from '$lib/types';
 
@@ -33,6 +34,26 @@
     enabled: s.enabled,
   });
   const steps = () => app.steps.map(toStep);
+
+  // Clear all: nothing to do when the list is already the default.
+  const BUILTIN_ORDER = ['cert', 'firm', 'pers', 'ble'];
+  const stepsAreDefault = $derived(
+    app.steps.length === BUILTIN_ORDER.length &&
+      app.steps.every((s, i) => s.id === BUILTIN_ORDER[i] && !s.enabled && !s.path),
+  );
+  async function clearSteps() {
+    const custom = app.steps.filter((s) => s.kind === 'custom').length;
+    const ok = await confirm({
+      title: 'Clear all staging steps?',
+      message:
+        'Unticks every step, removes the selected files, puts the steps back in their default order' +
+        (custom ? ` and deletes ${custom} custom file step${custom === 1 ? '' : 's'}.` : '.'),
+      detail: 'The files themselves are not touched.',
+      confirmLabel: 'Clear all',
+      danger: true,
+    });
+    if (ok) api.resetSteps();
+  }
   const save = (next: Step[]) => api.setSteps(next);
 
   function patch(id: string, p: Partial<Step>) {
@@ -224,16 +245,6 @@
     <div class="pane-header">
       <span>Staging steps</span>
       <span class="badge">{enabledCount} enabled</span>
-      <span class="spacer"></span>
-      <button
-        class="icon-btn"
-        title="Add custom file step"
-        aria-label="Add custom file"
-        disabled={running}
-        onclick={() => api.addCustomStep()}
-      >
-        <i class="codicon codicon-add"></i>
-      </button>
     </div>
 
     <p class="hint muted">
@@ -365,6 +376,14 @@
         <button class="btn secondary small" disabled={running} onclick={() => api.addCustomStep()}>
           <i class="codicon codicon-add"></i> Add custom file
         </button>
+        <button
+          class="btn small"
+          title="Untick every step, remove files and custom steps, default order"
+          disabled={running || stepsAreDefault}
+          onclick={clearSteps}
+        >
+          <i class="codicon codicon-clear-all"></i> Clear all
+        </button>
       </div>
     </div>
 
@@ -466,6 +485,7 @@
     margin-top: auto;
     display: flex;
     justify-content: flex-end;
+    gap: 8px;
     padding: 8px 10px 4px;
   }
   .list.locked {

@@ -190,6 +190,16 @@ pub fn set_steps(st: State<'_, AppState>, steps: Vec<Step>) -> Res<()> {
     st.with_settings(|s| s.apply_steps(steps))
 }
 
+/// Clear all: built-in steps only, default order, unticked, no files.
+#[tauri::command]
+pub fn reset_steps(st: State<'_, AppState>) -> Res<()> {
+    ensure_no_run(&st)?;
+    st.with_settings(|s| {
+        s.reset_steps();
+        Ok(())
+    })
+}
+
 #[tauri::command]
 pub fn add_custom_step(st: State<'_, AppState>) -> Res<String> {
     ensure_no_run(&st)?;

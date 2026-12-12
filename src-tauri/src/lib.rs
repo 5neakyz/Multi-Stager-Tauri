@@ -153,6 +153,7 @@ pub fn run() {
             commands::get_terminal_history,
             commands::clear_terminal,
             commands::set_steps,
+            commands::reset_steps,
             commands::add_custom_step,
             commands::set_step_path,
             commands::pick_step_file,

@@ -11,6 +11,13 @@ turns them into a dated release section. This file is also shown in the app
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-12
+
+### Added
+- Setup → Staging steps: a Clear all button. After you confirm, it unticks
+  every step, removes the selected files, deletes custom file steps and puts
+  the steps back in their default order. The files themselves are not touched.
+
 ## [1.2.0] - 2026-12-12
 
 ### Added

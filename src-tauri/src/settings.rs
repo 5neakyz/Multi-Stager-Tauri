@@ -327,6 +327,12 @@ impl Settings {
         Ok(())
     }
 
+    /// Setup → Staging steps → Clear all: the four built-in steps in their
+    /// default order, unticked, with no files; custom steps removed.
+    pub fn reset_steps(&mut self) {
+        self.steps = builtin_steps();
+    }
+
     pub fn add_custom_step(&mut self) -> String {
         let id = format!("custom-{}", self.next_custom_id);
         self.next_custom_id += 1;
@@ -432,6 +438,17 @@ mod tests {
         let mut steps = s.steps.clone();
         steps.retain(|x| x.id != "firm");
         assert!(s.apply_steps(steps).is_err());
+    }
+
+    #[test]
+    fn reset_steps_restores_defaults() {
+        let mut s = Settings::default();
+        s.add_custom_step();
+        s.steps.reverse();
+        s.steps[0].enabled = true;
+        s.steps[1].path = Some("C:/fw.bin".into());
+        s.reset_steps();
+        assert_eq!(s.steps, builtin_steps());
     }
 
     #[test]

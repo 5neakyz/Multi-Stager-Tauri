@@ -20,6 +20,7 @@ with a plain string message.
 | `clear_terminal` | `port` | – | Emits `terminal://cleared`. |
 | `set_steps` | `steps: Step[]` | – | Reorder / enable / rename / remove custom. Validated in Rust. |
 | `add_custom_step` | – | `string` (id) | |
+| `reset_steps` | – | – | Clear all: built-in steps only, default order, unticked, no files. Refused during a run. |
 | `set_step_path` | `id, path: string \| null` | – | Setting a path enables the step. |
 | `pick_step_file` | `id` | – | Native picker in Rust; result arrives as `state://steps`. |
 | `update_settings` | `patch: SettingsPatch` | – | theme (`dark` \| `light` \| `system` \| `defaultrunner` \| `greenrunner` \| `purplerunner` \| `redrunner` \| `invertedrunner` \| `pinkrunner`), viewMode, activeView, activeDevice, broadcast, eraseBeforeFirmOrPers, postStaging, afterRunScreen, simulatorEnabled, devLog (shows the Dev Log view; turning it off stops recording and, if the Dev Log view is open, switches to Settings) |

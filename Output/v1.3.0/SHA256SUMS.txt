@@ -1,0 +1,4 @@
+f40ce10956d23c839f63ab5c6dc7c16c910078d4d1f076cf31ef5d38b5a48aa4  Multi-Stager_1.3.0_x64-setup.exe
+0d8df3c24b3edc6f05ab30de8f6c77c237c25c9b2cae70f976a8bc5fad924105  Multi-Stager_1.3.0_x64_en-US.msi
+7586064ba435c454009089619c2e7a59af167c3e153ea5c32d49beec6c1e28fd  Multi-Stager_1.3.0_portable.exe
+c131923f6ce8d207a487e3b347863214df1087bb33b3461d8a6b2011030f69bd  CHANGELOG.md

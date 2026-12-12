@@ -43,6 +43,7 @@ export const api = {
 
   setSteps: (steps: Step[]) => call<void>('set_steps', { steps }),
   addCustomStep: () => call<string>('add_custom_step'),
+  resetSteps: () => call<void>('reset_steps'),
   setStepPath: (id: string, path: string | null) => call<void>('set_step_path', { id, path }),
   pickStepFile: (id: string) => call<void>('pick_step_file', { id }),
 
