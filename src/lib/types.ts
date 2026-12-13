@@ -13,7 +13,7 @@ export type Theme =
   | 'pinkrunner';
 export type ViewMode = 'grid' | 'tabs';
 export type SimModel = 'sg14' | 'ml30';
-export type SimBehaviour = 'normal' | 'needsCtrlX' | 'unresponsive';
+export type SimBehaviour = 'normal' | 'needsCtrlX' | 'unresponsive' | 'noServer' | 'noGps';
 
 /** One simulated unit (Settings → Dev), served as port `SIM{id}`. */
 export interface SimDevice {
@@ -38,6 +38,16 @@ export type Phase =
   | 'passed'
   | 'failed'
   | 'cancelled';
+/** What an auto stage slot is doing (auto sessions only). */
+export type SlotState =
+  | 'waiting'
+  | 'booting'
+  | 'checking'
+  | 'noImei'
+  | 'staging'
+  | 'retrying'
+  | 'done'
+  | 'stopped';
 export type LogLevel = 'info' | 'warn' | 'error' | 'input';
 export type CommandGroup = 'quick' | 'maintenance';
 export type CommandId =
@@ -89,7 +99,48 @@ export interface Settings {
   logDir: string | null;
   /** Show the Dev Log view (recording is started there and not saved). */
   devLog: boolean;
+  /** Show the Power Supply view (bench Tenma supply). */
+  powerSupply: boolean;
+  /** Last values used in the Power Supply view. */
+  power: PowerConfig;
+  /** Show the Auto button in the Devices toolbar. */
+  autoStage: boolean;
+  /** Auto stage: check in on a slot after this many seconds of silence (2–60). */
+  autoSilenceSecs: number;
   nextCustomId: number;
+}
+
+/** Power Supply view form values, kept in settings.json. */
+export interface PowerConfig {
+  port: string | null;
+  voltage: string;
+  onMinutes: number;
+  offMinutes: number;
+}
+
+export type CyclePhase = 'starting' | 'on' | 'off' | 'stopping';
+
+export interface CycleView {
+  phase: CyclePhase;
+  /** When the current ON / OFF phase ends (Unix ms). */
+  phaseEndsAt: number | null;
+  onMinutes: number;
+  offMinutes: number;
+  /** Full ON+OFF cycles finished. */
+  completed: number;
+}
+
+/** Bench power supply state (`state://power`). */
+export interface PowerView {
+  busy: boolean;
+  port: string | null;
+  /** Last known output state; null until read. */
+  output: boolean | null;
+  /** Last known setpoint, e.g. "5.00". */
+  setpoint: string | null;
+  message: string;
+  error: boolean;
+  cycle: CycleView | null;
 }
 
 export type SettingsPatch = Partial<
@@ -104,6 +155,9 @@ export type SettingsPatch = Partial<
     | 'afterRunScreen'
     | 'simulatorEnabled'
     | 'devLog'
+    | 'powerSupply'
+    | 'autoStage'
+    | 'autoSilenceSecs'
   >
 > & { activeDevice?: string };
 
@@ -148,6 +202,8 @@ export interface DeviceView {
   verdicts: Verdicts;
   pushedFirmware: string | null;
   pushedPersonality: string | null;
+  /** Simulated ports only: whether a unit is plugged in (Pull / Insert). */
+  simUnitPresent: boolean | null;
 }
 
 export interface RunStep {
@@ -169,6 +225,17 @@ export interface RunDevice {
   failedStepId: string | null;
   /** After-staging task in progress (phase `postStaging`). */
   action: string | null;
+  /** Auto sessions: what the slot is doing. */
+  slot: SlotState | null;
+  /** Auto sessions: IMEI of the unit in the slot. */
+  imei: string | null;
+  /** Auto sessions: staged OK and all checks (FW, server IP, server, GPS) went green. */
+  verified: boolean;
+  /** Auto sessions, units in this slot: passed (all green), failed staging,
+   *  staged but left without ever going all green. */
+  unitsPassed: number;
+  unitsFailed: number;
+  unitsUnverified: number;
 }
 
 export interface RunView {
@@ -181,6 +248,10 @@ export interface RunView {
   skipped: string[];
   sent: number;
   total: number;
+  /** An auto session (runs until stopped; units swapped per slot). */
+  auto: boolean;
+  /** Auto session: Stop pressed, slots still staging are finishing. */
+  stopping: boolean;
 }
 
 export interface TrackerRow {
@@ -248,6 +319,7 @@ export interface AppSnapshot {
   devLogStatus: DevLogStatus;
   devLogs: DevLogEntry[];
   commands: CommandView[];
+  power: PowerView;
 }
 
 export interface PathsView {

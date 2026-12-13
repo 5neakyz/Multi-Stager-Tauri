@@ -14,10 +14,13 @@
 //! * `settings`   – persisted settings + step list
 //! * `logger`     – ring buffer + file + live log events
 //! * `devlog`     – opt-in diagnostic trace: TX, screen changes, parsing
+//! * `power`      – opt-in bench power supply (Tenma 72-2535/2550) control
 //! * `state`      – `AppState`, snapshot, emitters
 //! * `connection` / `run` – connect/probe/disconnect and the run coordinator
+//! * `auto`       – auto stage: per-slot swap detection and staging
 //! * `commands`   – IPC surface
 
+mod auto;
 mod commands;
 mod connection;
 mod device;
@@ -25,6 +28,7 @@ mod devlog;
 mod events;
 mod logger;
 mod parsing;
+mod power;
 mod protocol;
 mod run;
 mod serial;
@@ -163,6 +167,11 @@ pub fn run() {
             commands::randomize_sim_imei,
             commands::start_run,
             commands::cancel_run,
+            commands::start_auto,
+            commands::stop_auto,
+            commands::auto_retry,
+            commands::sim_pull_unit,
+            commands::sim_insert_unit,
             commands::clear_tracker,
             commands::export_tracker,
             commands::choose_tracker_location,
@@ -175,6 +184,12 @@ pub fn run() {
             commands::clear_dev_log,
             commands::set_dev_log_recording,
             commands::list_commands,
+            commands::set_power_config,
+            commands::power_set_voltage,
+            commands::power_toggle_output,
+            commands::power_refresh,
+            commands::power_start_cycle,
+            commands::power_stop_cycle,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

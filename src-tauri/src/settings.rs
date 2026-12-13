@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::parsing::{firmware, personality};
+use crate::power::PowerConfig;
 use crate::protocol::commands::{self, CommandId};
 use crate::serial::sim::{self, SimDevice};
 
@@ -128,8 +129,21 @@ pub struct Settings {
     /// Settings → Dev: show the Dev Log view. Recording itself is started
     /// there and is not saved (off after every launch).
     pub dev_log: bool,
+    /// Settings → Dev: show the Power Supply view (bench Tenma supply).
+    pub power_supply: bool,
+    /// Last values used in the Power Supply view.
+    pub power: PowerConfig,
+    /// Settings → Dev: show the Auto button in the Devices toolbar.
+    pub auto_stage: bool,
+    /// Auto stage: check in on a slot after this many seconds of silence.
+    pub auto_silence_secs: u32,
     pub next_custom_id: u32,
 }
+
+/// Auto stage silence period: default and allowed range (seconds).
+pub const AUTO_SILENCE_DEFAULT: u32 = 5;
+pub const AUTO_SILENCE_MIN: u32 = 2;
+pub const AUTO_SILENCE_MAX: u32 = 60;
 
 pub fn builtin_steps() -> Vec<Step> {
     [
@@ -168,6 +182,10 @@ impl Default for Settings {
             tracker_path: None,
             log_dir: None,
             dev_log: false,
+            power_supply: false,
+            power: PowerConfig::default(),
+            auto_stage: false,
+            auto_silence_secs: AUTO_SILENCE_DEFAULT,
             next_custom_id: 1,
         }
     }
@@ -223,6 +241,9 @@ impl Settings {
         self.steps.retain(|s| seen.insert(s.id.clone()));
         self.repair_sim_devices();
         self.set_post_staging(self.post_staging.clone());
+        self.auto_silence_secs = self
+            .auto_silence_secs
+            .clamp(AUTO_SILENCE_MIN, AUTO_SILENCE_MAX);
     }
 
     /// Ids ≥ 1 and unique, at most [`sim::MAX_DEVICES`], valid IMEIs, sorted by id.
@@ -485,6 +506,11 @@ mod tests {
         assert_eq!(s.after_run_screen, AfterRunScreen::ProductionTest);
         assert!(s.post_staging.is_empty());
         assert!(s.log_dir.is_none());
+        assert!(!s.auto_stage);
+        assert_eq!(s.auto_silence_secs, AUTO_SILENCE_DEFAULT);
+        // Out-of-range silence periods are clamped on load.
+        let s = Settings::from_json(r#"{"autoSilenceSecs":0}"#).unwrap();
+        assert_eq!(s.auto_silence_secs, AUTO_SILENCE_MIN);
     }
 
     #[test]

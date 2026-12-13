@@ -17,6 +17,8 @@ pub const CONNECTING: &str = "state://connecting";
 pub const PATHS: &str = "state://paths";
 /// `DevLogStatus` when dev log recording starts / stops or its file moves.
 pub const DEVLOG: &str = "state://devlog";
+/// `PowerView` whenever the bench power supply state changes.
+pub const POWER: &str = "state://power";
 
 pub const TERMINAL_DATA: &str = "terminal://data";
 pub const TERMINAL_CLEARED: &str = "terminal://cleared";

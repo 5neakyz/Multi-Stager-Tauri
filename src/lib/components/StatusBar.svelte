@@ -18,8 +18,19 @@
   const running = $derived(run?.running ?? false);
   const pct = $derived(run ? percent(run.sent, run.total) : 0);
   const elapsed = $derived(run ? (run.finishedAt ?? now) - run.startedAt : 0);
-  const passed = $derived(run?.devices.filter((d) => d.ok === true).length ?? 0);
-  const failed = $derived(run?.devices.filter((d) => d.ok === false).length ?? 0);
+  const passed = $derived(
+    run?.auto
+      ? run.devices.reduce((n, d) => n + d.unitsPassed, 0)
+      : (run?.devices.filter((d) => d.ok === true).length ?? 0),
+  );
+  const failed = $derived(
+    run?.auto
+      ? run.devices.reduce((n, d) => n + d.unitsFailed, 0)
+      : (run?.devices.filter((d) => d.ok === false).length ?? 0),
+  );
+  const unverified = $derived(
+    run?.auto ? run.devices.reduce((n, d) => n + d.unitsUnverified, 0) : 0,
+  );
   const ready = $derived(readyCount());
   const connected = $derived(app.devices.length);
   const problems = $derived(
@@ -57,12 +68,17 @@
     {/if}
     {#if run}
       <button class="item" title="Run progress — open Devices" onclick={() => go('devices')}>
-        {#if running}
+        {#if running && run.auto}
+          <i class="codicon codicon-sync codicon-modifier-spin"></i>
+          Auto stage{run.stopping ? ' (stopping)' : ''}: {passed} passed{unverified
+            ? `, ${unverified} not green`
+            : ''}{failed ? `, ${failed} failed` : ''}
+        {:else if running}
           <i class="codicon codicon-sync codicon-modifier-spin"></i>
           Staging {pct.toFixed(1)}% · {bytes(run.sent)} / {bytes(run.total)}
         {:else}
           <i class="codicon codicon-check-all"></i>
-          Run #{run.id}: {passed} passed{failed ? `, ${failed} failed` : ''}
+          {run.auto ? 'Auto' : 'Run'} #{run.id}: {passed} passed{failed ? `, ${failed} failed` : ''}
         {/if}
       </button>
       <span class="item static" title="Elapsed">

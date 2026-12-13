@@ -30,7 +30,7 @@ use crate::protocol::timing::{KEY_GAP, TRACKER_POST_RUN_WAIT, TRACKER_SETTLE};
 use crate::settings::StepKind;
 use crate::staging::plan::{self, Plan};
 use crate::staging::progress::{Phase, RunDevice, RunStep, RunTracker, RunView, now_ms};
-use crate::staging::runner;
+use crate::staging::runner::{self, DeviceOutcome};
 use crate::state::AppState;
 
 pub fn start_run(app: AppHandle) -> Result<u64, String> {
@@ -69,34 +69,16 @@ pub fn start_run(app: AppHandle) -> Result<u64, String> {
         running: true,
         started_at: now_ms(),
         finished_at: None,
-        steps: plan
-            .steps
-            .iter()
-            .map(|s| RunStep {
-                id: s.id.clone(),
-                kind: s.kind,
-                label: s.label.clone(),
-                file_name: s.file_name.clone(),
-                size: s.data.len() as u64,
-            })
-            .collect(),
+        steps: run_steps(&plan),
         devices: targets
             .iter()
-            .map(|h| RunDevice {
-                port: h.port.clone(),
-                phase: Phase::Queued,
-                step_index: None,
-                sent: 0,
-                total: per_device,
-                ok: None,
-                message: None,
-                failed_step_id: None,
-                action: None,
-            })
+            .map(|h| RunDevice::queued(&h.port, per_device))
             .collect(),
         skipped: skipped.iter().map(|h| h.port.clone()).collect(),
         sent: 0,
         total: per_device * targets.len() as u64,
+        auto: false,
+        stopping: false,
     };
     let emit_app = app.clone();
     let tracker = Arc::new(RunTracker::new(
@@ -121,12 +103,7 @@ pub fn start_run(app: AppHandle) -> Result<u64, String> {
         format!(
             "Run #{id}: {} step(s) [{}] on {} device(s){}",
             plan.steps.len() + plan.post_staging.len(),
-            plan.steps
-                .iter()
-                .map(|s| s.label.as_str())
-                .chain(plan.post_staging.iter().map(|&c| commands::get(c).label),)
-                .collect::<Vec<_>>()
-                .join(" → "),
+            describe_plan(&plan),
             targets.len(),
             if skipped.is_empty() {
                 String::new()
@@ -149,6 +126,30 @@ pub fn start_run(app: AppHandle) -> Result<u64, String> {
         .spawn(move || coordinate(app, plan, targets, cancels, tracker))
         .map_err(|e| e.to_string())?;
     Ok(id)
+}
+
+/// The run view's step list for `plan`.
+pub fn run_steps(plan: &Plan) -> Vec<RunStep> {
+    plan.steps
+        .iter()
+        .map(|s| RunStep {
+            id: s.id.clone(),
+            kind: s.kind,
+            label: s.label.clone(),
+            file_name: s.file_name.clone(),
+            size: s.data.len() as u64,
+        })
+        .collect()
+}
+
+/// Log the plan once at the start of a run or auto session.
+pub fn describe_plan(plan: &Plan) -> String {
+    plan.steps
+        .iter()
+        .map(|s| s.label.as_str())
+        .chain(plan.post_staging.iter().map(|&c| commands::get(c).label))
+        .collect::<Vec<_>>()
+        .join(" → ")
 }
 
 fn coordinate(
@@ -178,42 +179,7 @@ fn coordinate(
     let mut results = Vec::new();
     for w in workers {
         if let Ok((h, out)) = w.join() {
-            let phase = if out.ok {
-                Phase::Passed
-            } else if out.cancelled {
-                Phase::Cancelled
-            } else {
-                Phase::Failed
-            };
-            tracker.device(&h.port, true, |d| {
-                d.phase = phase;
-                d.ok = Some(out.ok);
-                d.message = Some(out.message.clone());
-                d.failed_step_id = out.failed_step_id.clone();
-                d.action = None;
-            });
-            let status = if out.ok { "PASS" } else { "FAIL" };
-            let line = format!("{} - {status} - {}", h.port, out.message);
-            if out.ok {
-                logger::info("stager", line);
-            } else {
-                logger::error("stager", line);
-            }
-            // S-5: remember what was pushed to *this* device.
-            if out.ok
-                && let Some(shared) = st.devices.shared(&h.port)
-            {
-                let mut s = shared.lock().unwrap();
-                if let Some(f) = plan.file_for(StepKind::Firm) {
-                    s.pushed_firmware = Some(f);
-                }
-                if let Some(p) = plan.file_for(StepKind::Pers) {
-                    s.pushed_personality = Some(p);
-                }
-            }
-            if h.state() == DeviceState::Staging {
-                st.devices.set_state(&h.port, DeviceState::Ready, None);
-            }
+            record_outcome(&st, &plan, &h, &out, &tracker);
             results.push((h, out));
         }
     }
@@ -221,25 +187,7 @@ fn coordinate(
 
     // P-16: the chosen screen (Production Test by default) on every connected
     // device, then P-25: post-run tracker capture from that screen.
-    let screen = st.settings.lock().unwrap().after_run_screen;
-    let all = st.devices.handles();
-    match screen.command() {
-        Some(id) => {
-            let keys = commands::get(id).keys;
-            let before: HashMap<String, u64> = all
-                .iter()
-                .map(|h| (h.port.clone(), h.screen_generation()))
-                .collect();
-            for h in &all {
-                let _ = h.write_nowait(keys, KEY_GAP);
-            }
-            capture_after_run(&st, &all, &before);
-        }
-        None => logger::info(
-            "tracker",
-            "No after-run screen set; tracker rows are written the next time a unit shows its IMEI",
-        ),
-    }
+    after_run_screen(&st, &st.devices.handles());
     st.tracker_capture.store(true, Ordering::Relaxed);
 
     let passed = results.iter().filter(|(_, o)| o.ok).count();
@@ -254,6 +202,92 @@ fn coordinate(
     st.cancels.lock().unwrap().clear();
     st.run_active.store(false, Ordering::SeqCst);
     st.emit_devices();
+}
+
+/// Everything that happens when one device finishes, in a normal run or an
+/// auto session: record the result, then send the after-run screen and capture
+/// the tracker row from it.
+pub fn finish_device(
+    st: &AppState,
+    plan: &Plan,
+    h: &DeviceHandle,
+    out: &DeviceOutcome,
+    tracker: &RunTracker,
+) {
+    record_outcome(st, plan, h, out, tracker);
+    st.emit_devices();
+    after_run_screen(st, std::slice::from_ref(h));
+    st.tracker_capture.store(true, Ordering::Relaxed);
+}
+
+/// Record one device's result: run view, log line, the files pushed to it
+/// (S-5), and its state back to Ready.
+fn record_outcome(
+    st: &AppState,
+    plan: &Plan,
+    h: &DeviceHandle,
+    out: &DeviceOutcome,
+    tracker: &RunTracker,
+) {
+    let phase = if out.ok {
+        Phase::Passed
+    } else if out.cancelled {
+        Phase::Cancelled
+    } else {
+        Phase::Failed
+    };
+    tracker.device(&h.port, true, |d| {
+        d.phase = phase;
+        d.ok = Some(out.ok);
+        d.message = Some(out.message.clone());
+        d.failed_step_id = out.failed_step_id.clone();
+        d.action = None;
+    });
+    let status = if out.ok { "PASS" } else { "FAIL" };
+    let line = format!("{} - {status} - {}", h.port, out.message);
+    if out.ok {
+        logger::info("stager", line);
+    } else {
+        logger::error("stager", line);
+    }
+    // S-5: remember what was pushed to *this* device.
+    if out.ok
+        && let Some(shared) = st.devices.shared(&h.port)
+    {
+        let mut s = shared.lock().unwrap();
+        if let Some(f) = plan.file_for(StepKind::Firm) {
+            s.pushed_firmware = Some(f);
+        }
+        if let Some(p) = plan.file_for(StepKind::Pers) {
+            s.pushed_personality = Some(p);
+        }
+    }
+    if h.state() == DeviceState::Staging {
+        st.devices.set_state(&h.port, DeviceState::Ready, None);
+    }
+}
+
+/// P-16 / P-25: send the chosen after-run screen to `devices`, then wait for a
+/// settled screen with an IMEI on each and write its tracker row.
+fn after_run_screen(st: &AppState, devices: &[DeviceHandle]) {
+    let screen = st.settings.lock().unwrap().after_run_screen;
+    match screen.command() {
+        Some(id) => {
+            let keys = commands::get(id).keys;
+            let before: HashMap<String, u64> = devices
+                .iter()
+                .map(|h| (h.port.clone(), h.screen_generation()))
+                .collect();
+            for h in devices {
+                let _ = h.write_nowait(keys, KEY_GAP);
+            }
+            capture_after_run(st, devices, &before);
+        }
+        None => logger::info(
+            "tracker",
+            "No after-run screen set; tracker rows are written the next time a unit shows its IMEI",
+        ),
+    }
 }
 
 /// Wait up to 5 s per device (in parallel) for a *new*, settled screen with an
@@ -314,6 +348,10 @@ pub fn cancel_run(app: AppHandle, port: Option<String>) -> Result<(), String> {
             logger::warn("stager", format!("{p}: abort requested"));
         }
         None => {
+            // An auto session ends too, not just its current units.
+            if let Some(session) = st.auto.lock().unwrap().as_ref() {
+                session.abort();
+            }
             for c in cancels.values() {
                 c.store(true, Ordering::Relaxed);
             }

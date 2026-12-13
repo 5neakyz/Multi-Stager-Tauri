@@ -12,6 +12,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use super::debug_lines::DebugLineMatcher;
 use super::history::ClearHomeFilter;
 use super::{DeviceCmd, DeviceEvents, DeviceShared, ProgressFn};
 use crate::devlog::{self, Kind, ScreenDiffer};
@@ -44,6 +45,8 @@ pub struct Actor {
     last_fields: ScreenFields,
     /// Dev log: records screen changes only.
     differ: ScreenDiffer,
+    /// Spots debug lines for auto stage (`DeviceShared::last_debug_rx`).
+    debug_lines: DebugLineMatcher,
 }
 
 impl Actor {
@@ -73,6 +76,7 @@ impl Actor {
             last_parse: now,
             last_fields: ScreenFields::default(),
             differ: ScreenDiffer::default(),
+            debug_lines: DebugLineMatcher::default(),
         }
     }
 
@@ -169,8 +173,16 @@ impl Actor {
             devlog::record(Kind::Rx, None, &self.port, screen);
         }
         let display = self.clear_home.apply(bytes);
+        let debug = self.debug_lines.feed(bytes);
         let offset = {
             let mut s = self.shared.lock().unwrap();
+            let now = Instant::now();
+            if !bytes.is_empty() {
+                s.last_rx = now;
+            }
+            if debug {
+                s.last_debug_rx = Some(now);
+            }
             s.screen.feed(bytes);
             s.history.push(&display)
         };

@@ -7,6 +7,7 @@ import type {
   AppSnapshot,
   CommandId,
   PortInfo,
+  PowerConfig,
   SettingsPatch,
   SimDevice,
   Step,
@@ -56,6 +57,12 @@ export const api = {
   startRun: () => call<number>('start_run'),
   cancelRun: (port?: string) => call<void>('cancel_run', { port }),
 
+  startAuto: () => call<number>('start_auto'),
+  stopAuto: () => call<void>('stop_auto'),
+  autoRetry: (port: string) => call<void>('auto_retry', { port }),
+  simPullUnit: (port: string) => call<void>('sim_pull_unit', { port }),
+  simInsertUnit: (port: string) => call<void>('sim_insert_unit', { port }),
+
   clearTracker: () => call<void>('clear_tracker'),
   exportTracker: () => call<void>('export_tracker'),
   chooseTrackerLocation: () => call<void>('choose_tracker_location'),
@@ -68,4 +75,13 @@ export const api = {
   clearLogs: () => call<void>('clear_logs'),
   clearDevLog: () => call<void>('clear_dev_log'),
   setDevLogRecording: (on: boolean) => call<void>('set_dev_log_recording', { on }),
+
+  setPowerConfig: (config: PowerConfig) => call<void>('set_power_config', { config }),
+  powerSetVoltage: (port: string, voltage: string) =>
+    call<void>('power_set_voltage', { port, voltage }),
+  powerToggleOutput: (port: string) => call<void>('power_toggle_output', { port }),
+  powerRefresh: (port: string) => call<void>('power_refresh', { port }),
+  powerStartCycle: (port: string, onMinutes: number, offMinutes: number) =>
+    call<void>('power_start_cycle', { port, onMinutes, offMinutes }),
+  powerStopCycle: () => call<void>('power_stop_cycle'),
 };

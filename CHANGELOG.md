@@ -11,6 +11,62 @@ turns them into a dated release section. This file is also shown in the app
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-13
+
+### Added
+- Auto stage. Settings → Dev → Enable auto stage adds an **Auto** button to
+  the Devices toolbar. Connect the ports, press Auto, and from then on you only
+  swap units: each slot stages every new unit by itself as soon as it is
+  plugged in, on its own timeline, with the steps that were set when you
+  pressed Auto.
+  - Each device card shows what its slot is doing: Waiting for unit, Unit
+    detected (booting), Checking, Staging or Retrying, plus how many units
+    passed, failed and left without going all green in that slot. When a unit
+    is finished the card shows:
+    - red **Failed: staging unsuccessful** (hover for the reason);
+    - orange **Staged: awaiting connection** while FW, server IP, server
+      connection or GPS are not all green yet (hover for what is missing).
+      FW and server IP only count when the session has a Firmware /
+      Personality step;
+    - green **Passed: swap unit** once they have all been green.
+
+    Only green units count as passed. A unit that staged but was pulled
+    before going all green is counted separately (orange), and logged.
+  - A slot finds a new unit from its output. After a quiet spell it checks in:
+    is the unit answering, and what IMEI does its status screen show. The
+    quiet time is set in Settings → Dev (default 5 seconds).
+  - A unit that fails is retried once automatically. If it fails again, the
+    card shows Failed with a **Retry** button. A unit is never staged twice in
+    a row unless you press Retry. A unit with no IMEI on its status screen is
+    not staged ("No IMEI: check unit").
+  - The after-run screen and tracker row work as in a normal run.
+  - **Stop auto** takes no new units and lets units already staging finish.
+    **Abort** cancels everything at once.
+  - With the simulator, simulated device cards get **Pull unit** and **Insert
+    new unit** buttons (a new unit gets a random IMEI and boots like a real
+    one), so auto stage can be tried without hardware.
+- Two new simulated device behaviours in Settings → Dev: **Never connects to
+  server** (GPRS connects, the server never does) and **Never gets GPS**. Both
+  stage normally but never go all green.
+- Bench power supply control. Settings → Dev → Enable power supply adds a
+  Power Supply view to the activity bar for a Tenma 72-2535 / 72-2550 supply
+  on its own serial port (9600 8N1). From it you can:
+  - pick the port and read the supply's status (output on or off, and the
+    voltage setpoint);
+  - set the voltage (0–30 V, up to two decimal places);
+  - switch the output on or off;
+  - run a power cycle for soak testing: output ON for N minutes, OFF for M
+    minutes, repeated until you press Stop. The view shows the current phase,
+    time left and the number of cycles done.
+
+  Stopping a cycle, an error, turning the setting off or closing the app
+  always leaves the output OFF. The port is opened only for each operation, so
+  it is free in between, and ports already connected as units are flagged.
+  Output changes go to the normal log and to `power-state.log` next to it. The
+  last port, voltage and ON / OFF times are remembered. With the simulator
+  enabled, a simulated supply (`SIMPSU`) is offered, so the view can be tried
+  without hardware.
+
 ## [1.3.0] - 2026-12-12
 
 ### Added

@@ -11,10 +11,18 @@
 //! * `NeedsCtrlX`   – ML30-3.17-like: after a firmware download it waits for
 //!   `Ctrl X` (or 10 s) before installing; `Esc` aborts the install.
 //! * `Unresponsive` – models a low-voltage unit: never draws a menu.
+//! * `NoServer`     – GPRS connects but the server never does (`Not Connected`).
+//! * `NoGps`        – never gets a GPS fix (`GPSFix FALSE`, 0 satellites).
 //!
 //! The settings list is pushed here with [`configure`]. A port that isn't
 //! configured (tests) falls back to the original fixed layout: `SIM2` needs
 //! Ctrl X, `SIM4` is unresponsive, the rest are standard SG14s.
+//!
+//! For auto stage testing, a unit can be **pulled** (the port stays open but
+//! goes silent) and a **new unit inserted** ([`pull_unit`] / [`insert_unit`]):
+//! the new unit has a random IMEI and factory flash, prints a ~30 s debug boot
+//! burst (gaps of up to 7 s, IMEI early on) and ignores keys for its first
+//! few seconds, like a real unit getting power.
 //!
 //! Persistent "flash" (firmware version, server IP, personality version) is kept
 //! per port for the lifetime of the app, so reconnecting shows staged values.
@@ -68,6 +76,8 @@ pub enum SimBehaviour {
     Normal,
     NeedsCtrlX,
     Unresponsive,
+    NoServer,
+    NoGps,
 }
 
 /// One simulated unit, port `SIM{id}`. Persisted in settings.json.
@@ -192,12 +202,63 @@ pub fn describe(d: &SimDevice) -> String {
         SimBehaviour::Normal => "",
         SimBehaviour::NeedsCtrlX => " · needs Ctrl X",
         SimBehaviour::Unresponsive => " · unresponsive (low voltage)",
+        SimBehaviour::NoServer => " · never connects to server",
+        SimBehaviour::NoGps => " · never gets GPS",
     };
     format!(
         "Simulated {}{b} · IMEI …{}",
         d.model.label(),
         &d.imei[d.imei.len().saturating_sub(6)..]
     )
+}
+
+/// Pull / insert requests for open ports, picked up by the port's transport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Control {
+    Pull,
+    Insert,
+}
+
+static CONTROL: LazyLock<Mutex<HashMap<String, Vec<Control>>>> = LazyLock::new(Default::default);
+/// Whether a unit is plugged in, per open port (absent = not open).
+static PRESENT: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Default::default);
+
+/// A newly inserted unit ignores keys this long after power-on.
+const INSERT_DEAF: Duration = Duration::from_secs(4);
+
+fn send_control(port: &str, c: Control) -> Result<(), String> {
+    if !PRESENT.lock().unwrap().contains_key(port) {
+        return Err(format!("{port} is not connected"));
+    }
+    CONTROL
+        .lock()
+        .unwrap()
+        .entry(port.to_string())
+        .or_default()
+        .push(c);
+    // Reflect it at once, so the device card updates before the next read.
+    PRESENT
+        .lock()
+        .unwrap()
+        .insert(port.to_string(), c == Control::Insert);
+    Ok(())
+}
+
+/// Pull the unit out of a connected simulated port: the port stays open but
+/// the unit stops answering and printing.
+pub fn pull_unit(port: &str) -> Result<(), String> {
+    send_control(port, Control::Pull)
+}
+
+/// Plug a new unit into a connected simulated port: random IMEI, factory
+/// flash, debug boot burst.
+pub fn insert_unit(port: &str) -> Result<(), String> {
+    send_control(port, Control::Insert)
+}
+
+/// Whether a unit is plugged into the simulated port (true when not open).
+pub fn unit_present(port: &str) -> bool {
+    PRESENT.lock().unwrap().get(port).copied().unwrap_or(true)
 }
 
 /// What survives a disconnect/reconnect ("flash memory").
@@ -254,6 +315,9 @@ struct Download {
 
 enum SimEvent {
     Out(Vec<u8>),
+    /// Boot-burst debug output; dropped when a download starts (a real unit
+    /// in XMODEM receive doesn't print debug).
+    Debug(Vec<u8>),
     Reboot,
 }
 
@@ -273,6 +337,10 @@ pub struct SimTransport {
     flash: Flash,
     ack_delay: Duration,
     last_received: Vec<u8>,
+    /// False after Pull: silent, ignores keys.
+    present: bool,
+    /// A newly inserted unit ignores keys until then.
+    deaf_until: Option<Instant>,
 }
 
 impl SimTransport {
@@ -301,7 +369,17 @@ impl SimTransport {
             // ~1 KiB block "written to flash" per ACK: keeps progress visible.
             ack_delay: Duration::from_millis(15),
             last_received: Vec::new(),
+            present: true,
+            deaf_until: None,
         }
+        .registered()
+    }
+
+    /// Mark the port open (unit present) and drop stale pull / insert requests.
+    fn registered(self) -> Self {
+        CONTROL.lock().unwrap().remove(&self.name);
+        PRESENT.lock().unwrap().insert(self.name.clone(), true);
+        self
     }
 
     #[cfg(test)]
@@ -350,6 +428,14 @@ impl SimTransport {
     // ---- time-driven behaviour --------------------------------------------------
 
     fn tick(&mut self) {
+        let controls = CONTROL.lock().unwrap().remove(&self.name);
+        for c in controls.into_iter().flatten() {
+            match c {
+                Control::Pull => self.pull(),
+                Control::Insert => self.insert(),
+            }
+        }
+
         let now = Instant::now();
 
         // Scheduled output, in order.
@@ -361,7 +447,7 @@ impl SimTransport {
                 }
                 let (_, ev) = self.scheduled.remove(0);
                 match ev {
-                    SimEvent::Out(bytes) => self.out.extend(bytes),
+                    SimEvent::Out(bytes) | SimEvent::Debug(bytes) => self.out.extend(bytes),
                     SimEvent::Reboot => {
                         self.boot = Instant::now();
                         self.mode = Mode::Idle;
@@ -416,10 +502,71 @@ impl SimTransport {
         }
     }
 
+    // ---- pull / insert ----------------------------------------------------------
+
+    fn pull(&mut self) {
+        self.present = false;
+        self.out.clear();
+        self.scheduled.clear();
+        self.refresh = None;
+        self.mode = Mode::Idle;
+        self.rx.clear();
+        self.deaf_until = None;
+    }
+
+    /// A new unit: random IMEI, factory flash, power-on debug burst.
+    fn insert(&mut self) {
+        self.pull();
+        self.present = true;
+        self.imei = random_imei();
+        self.flash = Flash::default();
+        self.save_flash();
+        let now = Instant::now();
+        self.boot = now;
+        self.deaf_until = Some(now + INSERT_DEAF);
+        self.schedule_boot_burst();
+    }
+
+    /// About 30 s of debug lines, like a real unit getting power: IMEI early,
+    /// gaps of up to 7 s (longer than the default 5 s auto stage silence).
+    fn schedule_boot_burst(&mut self) {
+        let lines: [(u64, String); 17] = [
+            (0, "Debug on PORTA!!!".into()),
+            (100, format!("Hello from {} init...", self.family)),
+            (300, "Supply is 24.68, state In 24v Range".into()),
+            (500, "DFU: No new Firmware".into()),
+            (1_000, "EG91x: Modem boot".into()),
+            (2_000, "SIM: PIN OK".into()),
+            (2_500, "Quectel: Requesting IMEI".into()),
+            (2_600, format!("IMEI: {}", self.imei)),
+            (3_000, "APN: Correct APN in use".into()),
+            (9_500, "GSM: New net: 23415".into()),
+            (10_000, format!("MY IP: 10.24.10.{}", self.index)),
+            (10_500, "GSM: GPRS ready ConnID 1 open pending".into()),
+            (17_500, "GSM: ConnID 1 ready".into()),
+            (18_000, " CT_TRY_LOGON".into()),
+            (24_000, "Logged on MDLC...got NEW time".into()),
+            (24_500, "modem: No asset change".into()),
+            (30_000, "FillCRCBlock type 0x53, size 4".into()),
+        ];
+        let start = chrono::Local::now();
+        for (ms, text) in lines {
+            let stamp =
+                (start + chrono::Duration::milliseconds(ms as i64)).format("%d/%m/%y,%H:%M:%S");
+            self.schedule(
+                Duration::from_millis(ms),
+                SimEvent::Debug(format!("{stamp} {text}\r\n").into_bytes()),
+            );
+        }
+    }
+
     // ---- key handling -----------------------------------------------------------
 
     fn on_byte(&mut self, b: u8) {
-        if self.kind == SimBehaviour::Unresponsive {
+        if self.kind == SimBehaviour::Unresponsive || !self.present {
+            return;
+        }
+        if self.deaf_until.is_some_and(|t| Instant::now() < t) {
             return;
         }
         if matches!(self.mode, Mode::Download(_)) {
@@ -521,6 +668,8 @@ impl SimTransport {
     // ---- XMODEM receiver --------------------------------------------------------
 
     fn start_download(&mut self) {
+        self.scheduled
+            .retain(|(_, ev)| !matches!(ev, SimEvent::Debug(_)));
         self.emit("\x1b[2J\r\t\t\tDownload\r\r\n\r\n\nFirmware or Config via  1K Xmodem:\r\n");
         let now = Instant::now();
         self.mode = Mode::Download(Download {
@@ -706,8 +855,16 @@ impl SimTransport {
     fn link_state(&self) -> (&'static str, &'static str, &'static str) {
         let t = self.uptime();
         let gprs = if t < 8 { "Trying" } else { "Connected" };
-        let srvr = if t < 12 { "Not Connected" } else { "Connected" };
-        let gps = if t < 6 { "FALSE" } else { "TRUE" };
+        let srvr = if t < 12 || self.kind == SimBehaviour::NoServer {
+            "Not Connected"
+        } else {
+            "Connected"
+        };
+        let gps = if t < 6 || self.kind == SimBehaviour::NoGps {
+            "FALSE"
+        } else {
+            "TRUE"
+        };
         (gprs, srvr, gps)
     }
 
@@ -845,6 +1002,13 @@ fn find_version(data: &[u8]) -> Option<String> {
     None
 }
 
+impl Drop for SimTransport {
+    fn drop(&mut self) {
+        PRESENT.lock().unwrap().remove(&self.name);
+        CONTROL.lock().unwrap().remove(&self.name);
+    }
+}
+
 impl Transport for SimTransport {
     fn read(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
         let deadline = Instant::now() + timeout;
@@ -936,6 +1100,63 @@ mod tests {
             SimTransport::new("SIM4", 4).kind,
             SimBehaviour::Unresponsive
         );
+    }
+
+    #[test]
+    fn pulled_unit_is_silent_and_inserted_unit_boots_with_new_imei() {
+        let mut sim = SimTransport::new_for_test("SIMT5");
+        let old_imei = sim.imei.clone();
+        assert!(unit_present("SIMT5"));
+        pull_unit("SIMT5").unwrap();
+        assert!(!unit_present("SIMT5"));
+        sim.write_all(&[ESC]).unwrap(); // not seen yet: the pull lands on the next read
+        let _ = drain(&mut sim, Duration::from_millis(30));
+        sim.write_all(&[ESC]).unwrap();
+        assert!(drain(&mut sim, Duration::from_millis(30)).is_empty());
+
+        insert_unit("SIMT5").unwrap();
+        let boot = drain(&mut sim, Duration::from_millis(150));
+        assert!(boot.contains("Debug on PORTA"), "{boot}");
+        assert_ne!(sim.imei, old_imei);
+        // Deaf for the first seconds after power-on.
+        sim.write_all(&[ESC]).unwrap();
+        assert!(!drain(&mut sim, Duration::from_millis(30)).contains("Main Menu"));
+        sim.deaf_until = None;
+        sim.write_all(&[ESC, b'4']).unwrap();
+        let status = drain(&mut sim, Duration::from_millis(60));
+        assert!(status.contains(&sim.imei.clone()), "{status}");
+        // Not connected: refused.
+        assert!(pull_unit("SIMT-none").is_err());
+        drop(sim);
+        assert!(insert_unit("SIMT5").is_err());
+    }
+
+    #[test]
+    fn no_server_and_no_gps_units_never_get_there() {
+        configure(&[
+            SimDevice {
+                id: 78,
+                model: SimModel::Sg14,
+                behaviour: SimBehaviour::NoServer,
+                imei: "351234567890136".into(),
+            },
+            SimDevice {
+                id: 79,
+                model: SimModel::Sg14,
+                behaviour: SimBehaviour::NoGps,
+                imei: "351234567890144".into(),
+            },
+        ]);
+        // Long after boot: everyone else would be connected with a fix.
+        let mut no_server = SimTransport::new("SIM78", 78);
+        no_server.boot = Instant::now() - Duration::from_secs(60);
+        assert_eq!(
+            no_server.link_state(),
+            ("Connected", "Not Connected", "TRUE")
+        );
+        let mut no_gps = SimTransport::new("SIM79", 79);
+        no_gps.boot = Instant::now() - Duration::from_secs(60);
+        assert_eq!(no_gps.link_state(), ("Connected", "Connected", "FALSE"));
     }
 
     #[test]

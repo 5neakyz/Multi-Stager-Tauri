@@ -14,6 +14,7 @@ use base64::Engine;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::auto::AutoSession;
 use crate::device::manager::DeviceManager;
 use crate::device::{DeviceEvents, DeviceView};
 use crate::devlog::{self, DevLogEntry, DevLogStatus};
@@ -22,6 +23,7 @@ use crate::logger::{self, LogEntry};
 use crate::parsing::fields::ScreenFields;
 use crate::parsing::verdicts::Expectations;
 use crate::parsing::{firmware, personality};
+use crate::power::{PowerSupply, PowerView};
 use crate::protocol::commands::{self, CommandView};
 use crate::serial::ports::PortInfo;
 use crate::settings::{Settings, StepKind, StepView, step_views};
@@ -40,6 +42,8 @@ pub struct AppState {
     /// Current or last run (kept after it finishes so results persist).
     pub run: Mutex<Option<Arc<RunTracker>>>,
     pub run_active: AtomicBool,
+    /// The running auto session (`run_active` is also true while it runs).
+    pub auto: Mutex<Option<Arc<AutoSession>>>,
     pub cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub next_run_id: AtomicU64,
     pub connecting: AtomicBool,
@@ -48,6 +52,8 @@ pub struct AppState {
     pub tracker_capture: AtomicBool,
     last_tracked: Mutex<HashMap<String, Vec<String>>>,
     expectations: Mutex<Expectations>,
+    /// Bench power supply (Settings → Dev → Power supply).
+    pub power: PowerSupply,
 }
 
 /// Where the log and tracker files currently are (`state://paths`).
@@ -77,6 +83,7 @@ pub struct AppSnapshot {
     pub dev_log_status: DevLogStatus,
     pub dev_logs: Vec<DevLogEntry>,
     pub commands: Vec<CommandView>,
+    pub power: PowerView,
 }
 
 impl AppState {
@@ -94,6 +101,7 @@ impl AppState {
             devices: DeviceManager::default(),
             run: Mutex::new(None),
             run_active: AtomicBool::new(false),
+            auto: Mutex::new(None),
             cancels: Mutex::new(HashMap::new()),
             next_run_id: AtomicU64::new(1),
             connecting: AtomicBool::new(false),
@@ -101,6 +109,7 @@ impl AppState {
             tracker_capture: AtomicBool::new(false),
             last_tracked: Mutex::new(HashMap::new()),
             expectations: Mutex::new(Expectations::default()),
+            power: PowerSupply::default(),
         };
         s.recompute_expectations();
         s
@@ -124,6 +133,7 @@ impl AppState {
             dev_log_status: devlog::status(),
             dev_logs: devlog::recent(),
             commands: commands::list(),
+            power: self.power.view(),
         }
     }
 
@@ -180,6 +190,14 @@ impl AppState {
     pub fn device_views(&self) -> Vec<DeviceView> {
         let exp = self.expectations.lock().unwrap().clone();
         self.devices.views(&exp)
+    }
+
+    /// Current verdicts for one device.
+    pub fn device_verdicts(&self, port: &str) -> Option<crate::parsing::verdicts::Verdicts> {
+        let exp = self.expectations.lock().unwrap().clone();
+        let shared = self.devices.shared(port)?;
+        let s = shared.lock().unwrap();
+        Some(crate::parsing::verdicts::evaluate(&s.fields, &exp))
     }
 
     pub fn emit_devices(&self) {
@@ -365,6 +383,11 @@ impl AppState {
     // ---- lifecycle ------------------------------------------------------------
 
     pub fn shutdown(&self) {
+        // Leave the bench supply OFF if a power cycle was running.
+        self.power.shutdown(&self.app);
+        if let Some(session) = self.auto.lock().unwrap().as_ref() {
+            session.abort();
+        }
         for c in self.cancels.lock().unwrap().values() {
             c.store(true, Ordering::Relaxed);
         }

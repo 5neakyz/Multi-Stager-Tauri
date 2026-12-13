@@ -13,7 +13,7 @@ Settings → Dev lists the devices, one row each (up to 16), stored in
 | Field | Options |
 |---|---|
 | **Type** | `SG14`, or `ML30 (MTU4)`. Sets the family the unit prints: boot banner (`Hello from … init`), Status screen, System Info, and BT name (`<family>-<last 6 of IMEI>`). |
-| **Behaviour** | **Normal**. **Needs Ctrl X (ML30 3.17)**: after a firmware download prints the `'Ctrl X' to stop waiting` prompt; installs on Ctrl X or after 10 s; Esc aborts (`Abort:`). **Unresponsive (low voltage)**: never answers, so it stays red / Unresponsive. |
+| **Behaviour** | **Normal**. **Needs Ctrl X (ML30 3.17)**: after a firmware download prints the `'Ctrl X' to stop waiting` prompt; installs on Ctrl X or after 10 s; Esc aborts (`Abort:`). **Unresponsive (low voltage)**: never answers, so it stays red / Unresponsive. **Never connects to server**: GPRS connects, but the server stays `Not Connected`. **Never gets GPS**: `GPSFix FALSE`, 0 satellites. Both stage normally; use them to see a unit stay orange (Staged: awaiting connection) in auto stage. |
 | **IMEI** | 15 digits. **Randomise** gives a new random IMEI with a valid Luhn check digit (`35…`). ICCID, IMSI and IP still derive from the port number. |
 
 **Add** creates a Normal SG14 with a random IMEI on the lowest free `SIMn`
@@ -44,6 +44,14 @@ What it emulates:
   server Connected after 12 s — so tracker upgrades can be seen.
 - Each port's "flash" (FW version, server IP, personality) survives
   disconnect/reconnect for the life of the app.
+- **Pull unit / Insert new unit** (for auto stage; buttons on the device card
+  of a connected `SIMn` while Settings → Dev → Enable auto stage is on). Pull:
+  the port stays open, the unit stops answering and printing. Insert: a new
+  unit with a random IMEI and factory flash prints a ~30 s debug boot burst
+  (`dd/mm/yy,hh:mm:ss …` lines, IMEI after ~2.6 s, gaps of up to 7 s) and
+  ignores keys for its first 4 s. The burst stops if a download starts. The
+  requests reach the running sim through a per-port queue (`sim::pull_unit` /
+  `insert_unit`); the inserted IMEI is not written to settings.
 
 > The Production Test Screen layout is **invented** (`(simulated layout)`): no
 > real transcript exists yet (porting doc 02 §9 gap / roadmap Phase 2).

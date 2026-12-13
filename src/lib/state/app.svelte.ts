@@ -20,6 +20,7 @@ import type {
   LogEntry,
   PathsView,
   PortInfo,
+  PowerView,
   RunView,
   Settings,
   StepView,
@@ -48,6 +49,7 @@ export const app = $state({
   devLog: { recording: false, path: null } as DevLogStatus,
   devLogs: [] as DevLogEntry[],
   commands: [] as CommandView[],
+  power: null as unknown as PowerView,
 });
 
 let started = false;
@@ -83,6 +85,7 @@ export async function initApp() {
     }),
     listen('devlog://cleared', () => (app.devLogs = [])),
     listen<DevLogStatus>('state://devlog', (e) => (app.devLog = e.payload)),
+    listen<PowerView>('state://power', (e) => (app.power = e.payload)),
     initTerminalBus(),
   ]);
 
@@ -113,6 +116,7 @@ function applySnapshot(s: AppSnapshot) {
   const knownDev = new Set(s.devLogs.map((l) => l.seq));
   app.devLogs = [...s.devLogs, ...app.devLogs.filter((l) => !knownDev.has(l.seq))];
   app.commands = s.commands;
+  app.power = s.power;
 }
 
 // ---- derived helpers (pure functions of the mirror) ------------------------------

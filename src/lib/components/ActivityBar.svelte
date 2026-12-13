@@ -14,8 +14,13 @@
     { id: 'logs', icon: 'codicon-output', title: 'Logs' },
   ];
   const devLog: Item = { id: 'devlog', icon: 'codicon-debug-console', title: 'Dev Log' };
-  // The Dev Log view only exists while it is being recorded (Settings → Dev).
-  const top = $derived(app.settings.devLog ? [...base, devLog] : base);
+  const power: Item = { id: 'power', icon: 'codicon-zap', title: 'Power Supply' };
+  // Dev-only views, shown while enabled in Settings → Dev.
+  const top = $derived([
+    ...base,
+    ...(app.settings.devLog ? [devLog] : []),
+    ...(app.settings.powerSupply ? [power] : []),
+  ]);
   const bottom: Item[] = [
     { id: 'help', icon: 'codicon-question', title: 'Help' },
     { id: 'settings', icon: 'codicon-settings-gear', title: 'Settings' },

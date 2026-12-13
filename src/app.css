@@ -411,6 +411,9 @@ input[type='checkbox']:disabled {
 .dot.fail {
   background: var(--fail);
 }
+.dot.warn {
+  background: var(--warn);
+}
 .dot.probing,
 .dot.staging {
   background: var(--info);
@@ -439,6 +442,9 @@ input[type='checkbox']:disabled {
 }
 .progress.ok > div {
   background: var(--pass);
+}
+.progress.warn > div {
+  background: var(--warn);
 }
 .progress.bad > div {
   background: var(--fail);

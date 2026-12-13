@@ -2,11 +2,12 @@
 
 check logs work correctly across user accounts
 
-Big changes that need more detail before they can be built.
+custom windows bar
 
-## Auto mode (big change, tbc)
-Some kind of detection when units are removed and new units are added,
-then run automatically.
+
+
+
+# Big changes that need more detail before they can be built.
 
 ## Power supply integration (big change, tbc)
 The power supply is programmable. Best practice is for power to be off when

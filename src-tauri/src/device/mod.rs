@@ -11,6 +11,7 @@
 //! "pause the listener and hope" (D-2, D-5): XMODEM runs inside the actor.
 
 pub mod actor;
+pub mod debug_lines;
 pub mod history;
 pub mod manager;
 pub mod screen;
@@ -60,6 +61,10 @@ pub struct DeviceShared {
     /// File names pushed to *this* device in its last successful run (S-5).
     pub pushed_firmware: Option<String>,
     pub pushed_personality: Option<String>,
+    /// When the port last produced any output (auto stage swap detection).
+    pub last_rx: Instant,
+    /// When the port last produced a debug line (`dd/mm/yy,hh:mm:ss …`).
+    pub last_debug_rx: Option<Instant>,
 }
 
 impl DeviceShared {
@@ -74,7 +79,28 @@ impl DeviceShared {
             fields: ScreenFields::default(),
             pushed_firmware: None,
             pushed_personality: None,
+            last_rx: Instant::now(),
+            last_debug_rx: None,
         }
+    }
+
+    /// Drop the readings that staging changes (FW, server, link state), so
+    /// only screens shown after staging can make the unit look good.
+    pub fn forget_readings(&mut self) {
+        let f = &mut self.fields;
+        f.fw_version = None;
+        f.server_ip = None;
+        f.server_connection = None;
+        f.gprs = None;
+        f.gps = None;
+    }
+
+    /// Forget everything learned about the unit behind the port (auto stage:
+    /// the unit was removed or swapped).
+    pub fn forget_unit(&mut self) {
+        self.fields = ScreenFields::default();
+        self.pushed_firmware = None;
+        self.pushed_personality = None;
     }
 
     pub fn view(&self, exp: &Expectations) -> DeviceView {
@@ -87,6 +113,9 @@ impl DeviceShared {
             verdicts: verdicts::evaluate(&self.fields, exp),
             pushed_firmware: self.pushed_firmware.clone(),
             pushed_personality: self.pushed_personality.clone(),
+            sim_unit_present: self
+                .simulated
+                .then(|| crate::serial::sim::unit_present(&self.port)),
         }
     }
 }
@@ -103,6 +132,8 @@ pub struct DeviceView {
     pub verdicts: Verdicts,
     pub pushed_firmware: Option<String>,
     pub pushed_personality: Option<String>,
+    /// Simulated ports only: whether a unit is plugged in (Pull / Insert).
+    pub sim_unit_present: Option<bool>,
 }
 
 /// Callbacks from actors to the application (implemented in `state.rs`;
@@ -224,6 +255,12 @@ impl DeviceHandle {
 
     pub fn state(&self) -> DeviceState {
         self.shared.lock().unwrap().state
+    }
+
+    /// `(last output, last debug line)` seen on the port.
+    pub fn rx_times(&self) -> (Instant, Option<Instant>) {
+        let s = self.shared.lock().unwrap();
+        (s.last_rx, s.last_debug_rx)
     }
 
     /// Liveness check (doc 02 §5): up to 5 × (ESC, ≤500 ms) waiting for

@@ -31,6 +31,27 @@ pub enum Phase {
     Cancelled,
 }
 
+/// What an auto stage slot is doing (`RunDevice::slot`, auto sessions only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SlotState {
+    /// No unit: waiting for output, checking in after each silence period.
+    Waiting,
+    /// Output seen: waiting for the unit to finish booting.
+    Booting,
+    /// Alive check + status screen in progress.
+    Checking,
+    /// A unit answered but its status screen shows no IMEI.
+    NoImei,
+    Staging,
+    /// Second attempt after a failure (automatic, or the Retry button).
+    Retrying,
+    /// Finished (`ok` says how); waiting for the unit to be swapped.
+    Done,
+    /// The session ended, or the port was lost.
+    Stopped,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunStep {
@@ -54,6 +75,52 @@ pub struct RunDevice {
     pub failed_step_id: Option<String>,
     /// Label of the after-staging task in progress.
     pub action: Option<String>,
+    /// Auto sessions: what the slot is doing.
+    pub slot: Option<SlotState>,
+    /// Auto sessions: IMEI of the unit in the slot.
+    pub imei: Option<String>,
+    /// Auto sessions: the unit staged OK and its checks (FW, server IP,
+    /// server connected, GPS) have all been green: Passed.
+    pub verified: bool,
+    /// Auto sessions, units in this slot: passed (staged and all green),
+    /// failed staging, and staged but never all green before they left.
+    pub units_passed: u32,
+    pub units_failed: u32,
+    pub units_unverified: u32,
+}
+
+impl RunDevice {
+    pub fn queued(port: &str, total: u64) -> Self {
+        Self {
+            port: port.to_string(),
+            phase: Phase::Queued,
+            step_index: None,
+            sent: 0,
+            total,
+            ok: None,
+            message: None,
+            failed_step_id: None,
+            action: None,
+            slot: None,
+            imei: None,
+            verified: false,
+            units_passed: 0,
+            units_failed: 0,
+            units_unverified: 0,
+        }
+    }
+
+    /// Clear the per-unit progress and result (auto: next unit, or a retry).
+    pub fn reset_unit(&mut self) {
+        self.phase = Phase::Queued;
+        self.step_index = None;
+        self.sent = 0;
+        self.ok = None;
+        self.message = None;
+        self.failed_step_id = None;
+        self.action = None;
+        self.verified = false;
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -70,6 +137,10 @@ pub struct RunView {
     pub skipped: Vec<String>,
     pub sent: u64,
     pub total: u64,
+    /// An auto session: runs until stopped, units swapped per slot.
+    pub auto: bool,
+    /// Auto session: Stop pressed, slots still staging are finishing.
+    pub stopping: bool,
 }
 
 pub fn now_ms() -> u64 {

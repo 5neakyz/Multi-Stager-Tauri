@@ -1,4 +1,4 @@
-import type { DeviceState, Phase } from './types';
+import type { DeviceState, Phase, SlotState } from './types';
 
 export function bytes(n: number | null | undefined): string {
   if (n == null) return '';
@@ -32,6 +32,18 @@ export const phaseLabel: Record<Phase, string> = {
   passed: 'Passed',
   failed: 'Failed',
   cancelled: 'Cancelled',
+};
+
+/** Auto stage slot labels (`done` depends on the result, see DevicePanel). */
+export const slotLabel: Record<SlotState, string> = {
+  waiting: 'Waiting for unit',
+  booting: 'Unit detected, booting',
+  checking: 'Checking',
+  noImei: 'No IMEI: check unit',
+  staging: 'Staging',
+  retrying: 'Retrying',
+  done: 'Done',
+  stopped: 'Stopped',
 };
 
 export const stateLabel: Record<DeviceState, string> = {

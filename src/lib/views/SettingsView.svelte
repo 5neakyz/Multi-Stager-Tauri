@@ -33,6 +33,8 @@
     { value: 'normal', label: 'Normal' },
     { value: 'needsCtrlX', label: 'Needs Ctrl X (ML30 3.17)' },
     { value: 'unresponsive', label: 'Unresponsive (low voltage)' },
+    { value: 'noServer', label: 'Never connects to server' },
+    { value: 'noGps', label: 'Never gets GPS' },
   ];
   const connectedPorts = $derived(new Set(app.devices.map((d) => d.port)));
   const editSim = (id: number, p: Partial<SimDevice>) =>
@@ -213,6 +215,59 @@
     </div>
   </section>
   <section>
+    <h2>Auto stage</h2>
+    <label class="setting check">
+      <input
+        type="checkbox"
+        checked={s.autoStage}
+        onchange={() => api.updateSettings({ autoStage: !s.autoStage })}
+      />
+      <div>
+        <div class="name">Enable auto stage</div>
+        <div class="desc muted">
+          Adds an <strong>Auto</strong> button to the Devices toolbar. Once the ports are connected,
+          press it and every slot stages each new unit by itself as soon as it is plugged in: swap
+          units without pressing Run. Each slot works on its own, with the same steps for every
+          unit. A unit that fails is retried once, then shows <strong>Failed</strong> with a Retry
+          button. A unit is never staged twice in a row unless you press Retry. Turning this off
+          stops a running auto session (units already staging finish).
+        </div>
+      </div>
+    </label>
+    {#if s.autoStage}
+      <div class="setting">
+        <div class="name">Check in after silence</div>
+        <div class="desc muted">
+          A slot that has been silent this long is checked: alive check, then the status screen to
+          read the IMEI. That is how a removed or newly plugged-in unit is found. 2–60 seconds.
+        </div>
+        <div class="row">
+          <input
+            class="input num"
+            type="number"
+            min="2"
+            max="60"
+            value={s.autoSilenceSecs}
+            onchange={(e) => {
+              const v = Math.round(Number(e.currentTarget.value));
+              if (Number.isFinite(v)) api.updateSettings({ autoSilenceSecs: v });
+              else e.currentTarget.value = String(s.autoSilenceSecs);
+            }}
+          />
+          <span class="muted">seconds</span>
+        </div>
+      </div>
+      {#if s.simulatorEnabled}
+        <div class="setting">
+          <div class="desc muted">
+            With the simulator, each simulated device card has a <strong>Pull unit</strong> /
+            <strong>Insert new unit</strong> button, so auto stage can be tried without hardware.
+          </div>
+        </div>
+      {/if}
+    {/if}
+  </section>
+  <section>
     <h2>Diagnostics</h2>
     <label class="setting check">
       <input
@@ -253,6 +308,34 @@
             <button class="btn secondary small" onclick={() => api.revealPath('devlog')}>Show in folder</button>
           {/if}
         </div>
+      </div>
+    {/if}
+  </section>
+  <section>
+    <h2>Bench equipment</h2>
+    <label class="setting check">
+      <input
+        type="checkbox"
+        checked={s.powerSupply}
+        onchange={() => api.updateSettings({ powerSupply: !s.powerSupply })}
+      />
+      <div>
+        <div class="name">Enable power supply</div>
+        <div class="desc muted">
+          Adds a <strong>Power Supply</strong> view to the activity bar for a Tenma 72-2535 /
+          72-2550 bench supply on its own serial port (9600 8N1): set the voltage, switch the
+          output, and run an ON / OFF power cycle for soak testing. Output changes are written to
+          the log and to <code>power-state.log</code> next to it. Turning this off stops a running
+          cycle and switches the output off. With the simulator enabled, a simulated supply
+          (<code>SIMPSU</code>) is offered too.
+        </div>
+      </div>
+    </label>
+    {#if s.powerSupply}
+      <div class="row">
+        <button class="btn secondary small" onclick={() => api.updateSettings({ activeView: 'power' })}>
+          Open Power Supply view
+        </button>
       </div>
     {/if}
   </section>
@@ -403,6 +486,12 @@
   .row {
     display: flex;
     gap: 8px;
+  }
+  .num {
+    width: 72px;
+  }
+  .row:has(.num) {
+    align-items: center;
   }
 
   /* ---- simulated devices ---- */

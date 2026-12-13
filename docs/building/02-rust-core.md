@@ -10,6 +10,7 @@ state.rs        AppState, AppSnapshot, emitters, tracker hook, actor callbacks
 commands.rs     IPC commands (thin)
 connection.rs   connect (reconcile) / probe / disconnect
 run.rs          run coordinator, post-run screen + tracker capture, cancel
+auto.rs         auto stage: one watcher per slot, swap detection, slot state machine
 events.rs       event names + TerminalChunk payload
 settings.rs     persisted Settings, Step list, StepView (file info)
 logger.rs       ring buffer + file + log://entry
@@ -17,7 +18,7 @@ devlog.rs       opt-in dev log: TX, screen changes, parsed fields + devlog://ent
 tracker.rs      tracker CSV + upsert rules
 protocol/       timing · markers · commands (key table) · keyboard · xmodem
 serial/         ports · transport (Transport trait, SerialTransport) · sim
-device/         mod (types, DeviceHandle) · actor · manager · screen · history
+device/         mod (types, DeviceHandle) · actor · manager · screen · history · debug_lines
 parsing/        fields · firmware · personality · verdicts
 staging/        plan · runner · progress
 ```
@@ -104,7 +105,27 @@ staging/        plan · runner · progress
   device** (S-5), set back to Ready, send the chosen after-run screen (`ESC f` by default;
   `ESC 4`, `ESC g` or none) to every connected device, wait ≤5 s per device
   for a new settled screen with an IMEI → tracker (skipped when no screen is
-  sent), then enable continuous capture.
+  sent), then enable continuous capture. The per-device part is
+  `finish_device()` (record result + pushed files, after-run screen, tracker
+  row), shared with auto stage.
+- `auto.rs` — an auto session is one long run (`run_active`, `RunView.auto`)
+  until Stop / Abort. Plan built once at start. One thread per connected slot
+  (Unresponsive = empty slot; Error ports skipped). `SlotLogic` is the pure
+  state machine (unit-tested with made-up timestamps): output wakes an empty
+  slot, the first check-in waits `AUTO_MIN_BOOT` (10 s) from the first debug
+  line, then silence (`autoSilenceSecs`) triggers a check-in — `is_alive`,
+  then `ESC 4` and the IMEI. Done slots check in after silence (or 10 s after
+  a debug line: the unit rebooted); not alive → empty, same IMEI → stays done,
+  new IMEI → staged. A first failure is restaged once; Retry bypasses the
+  IMEI guard. Each staging gets a fresh cancel flag in `AppState::cancels`.
+  A unit that staged OK counts as passed (`verified`, `units_passed`) only
+  once `unmet_checks()` is empty: FW / server IP (when the plan stages them),
+  server connected, GPS. FW, server and link readings are cleared after
+  staging, so only post-staging screens count. Leaving the slot first
+  counts it in `units_unverified`.
+- `device/debug_lines.rs` — `dd/mm/yy,hh:mm:ss ` at the start of a raw line
+  (CR/LF split, survives split reads) = debug output. The actor records
+  `last_rx` / `last_debug_rx` in `DeviceShared`.
 
 ## tracker.rs
 

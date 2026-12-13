@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Devices: run bar (Connect / Disconnect / Probe / Run / Abort), quick
+  // Devices: run bar (Connect / Disconnect / Probe / Run / Auto / Abort), quick
   // commands (P-19), split grid (P-17) or one tab per device (P-18).
   import { api } from '$lib/api';
   import { app, isRunning } from '$lib/state/app.svelte';
@@ -8,6 +8,12 @@
   import DevicePanel from '$lib/components/DevicePanel.svelte';
 
   const running = $derived(isRunning());
+  const auto = $derived(running && !!app.run?.auto);
+  const autoPassed = $derived(app.run?.devices.reduce((n, d) => n + d.unitsPassed, 0) ?? 0);
+  const autoFailed = $derived(app.run?.devices.reduce((n, d) => n + d.unitsFailed, 0) ?? 0);
+  const autoUnverified = $derived(
+    app.run?.devices.reduce((n, d) => n + d.unitsUnverified, 0) ?? 0,
+  );
   const busy = $derived(running || app.connecting);
   const devices = $derived(app.devices);
   const ready = $derived(devices.filter((d) => d.state === 'ready'));
@@ -33,12 +39,22 @@
   }
 
   async function abort() {
-    const ok = await confirm({
-      title: 'Abort the run?',
-      message: 'Every device still staging is cancelled (XMODEM is aborted with CAN).',
-      confirmLabel: 'Abort run',
-      danger: true,
-    });
+    const ok = await confirm(
+      auto
+        ? {
+            title: 'Abort auto stage?',
+            message:
+              'Every unit still staging is cancelled (XMODEM is aborted with CAN) and the auto session ends. Use Stop auto to let staging units finish instead.',
+            confirmLabel: 'Abort',
+            danger: true,
+          }
+        : {
+            title: 'Abort the run?',
+            message: 'Every device still staging is cancelled (XMODEM is aborted with CAN).',
+            confirmLabel: 'Abort run',
+            danger: true,
+          },
+    );
     if (ok) api.cancelRun();
   }
 
@@ -87,6 +103,20 @@
     </button>
     <span class="divider"></span>
     {#if running}
+      {#if auto}
+        <button
+          class="btn secondary"
+          disabled={app.run?.stopping}
+          title="Take no new units; units already staging finish, then the session ends"
+          onclick={() => api.stopAuto()}
+        >
+          {#if app.run?.stopping}
+            <i class="codicon codicon-loading codicon-modifier-spin"></i> Stopping…
+          {:else}
+            <i class="codicon codicon-circle-slash"></i> Stop auto
+          {/if}
+        </button>
+      {/if}
       <button class="btn danger" onclick={abort}>
         <i class="codicon codicon-debug-stop"></i> Abort
       </button>
@@ -99,6 +129,16 @@
       >
         <i class="codicon codicon-play"></i> Run
       </button>
+      {#if app.settings.autoStage}
+        <button
+          class="btn secondary"
+          disabled={busy || !devices.length}
+          title="Auto stage: every connected slot stages each new unit as soon as it is plugged in"
+          onclick={() => api.startAuto()}
+        >
+          <i class="codicon codicon-sync"></i> Auto
+        </button>
+      {/if}
     {/if}
   </div>
 
@@ -144,6 +184,15 @@
   </div>
 </div>
 
+{#if auto}
+  <div class="banner">
+    <i class="codicon codicon-sync"></i>
+    Auto stage: swap units in any slot, no need to press Run. {autoPassed} passed{autoUnverified
+      ? `, ${autoUnverified} left before going all green`
+      : ''}{autoFailed ? `, ${autoFailed} failed` : ''} so far.
+    {#if app.run?.stopping}<b>Stopping: finishing units already staging.</b>{/if}
+  </div>
+{/if}
 {#if app.run && app.run.skipped.length && app.run.running}
   <div class="banner">
     <i class="codicon codicon-info"></i>

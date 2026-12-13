@@ -15,6 +15,7 @@
   import LogsView from '$lib/views/LogsView.svelte';
   import DevLogView from '$lib/views/DevLogView.svelte';
   import SettingsView from '$lib/views/SettingsView.svelte';
+  import PowerView from '$lib/views/PowerView.svelte';
   import HelpView from '$lib/views/HelpView.svelte';
 
   const view = $derived(app.settings?.activeView ?? 'devices');
@@ -43,6 +44,8 @@
           <LogsView />
         {:else if view === 'devlog' && app.settings.devLog}
           <DevLogView />
+        {:else if view === 'power' && app.settings.powerSupply}
+          <PowerView />
         {:else if view === 'settings'}
           <SettingsView />
         {:else if view === 'help'}

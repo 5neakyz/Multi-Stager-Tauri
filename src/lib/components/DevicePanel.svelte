@@ -5,26 +5,59 @@
   import { api } from '$lib/api';
   import { app, runDevice } from '$lib/state/app.svelte';
   import { confirm } from '$lib/state/ui.svelte';
-  import { bytes, percent, phaseLabel, stateLabel } from '$lib/format';
+  import { bytes, percent, phaseLabel, slotLabel, stateLabel } from '$lib/format';
   import type { DeviceView, Verdict } from '$lib/types';
   import DeviceTerminal from './DeviceTerminal.svelte';
 
   let { device, onfocus }: { device: DeviceView; onfocus?: () => void } = $props();
 
   const rd = $derived(runDevice(device.port));
+  // Auto stage slot state, while an auto session runs.
+  const slot = $derived(app.run?.running && app.run.auto ? (rd?.slot ?? null) : null);
   const active = $derived(
-    !!rd && !!app.run?.running && !['passed', 'failed', 'cancelled'].includes(rd.phase),
+    slot
+      ? slot === 'staging' || slot === 'retrying'
+      : !!rd && !!app.run?.running && !['passed', 'failed', 'cancelled'].includes(rd.phase),
+  );
+  const waiting = $derived(slot === 'waiting' || slot === 'booting' || slot === 'checking');
+
+  // Auto stage: a unit that staged OK is Passed once Rust has seen all its
+  // checks green (rd.verified). `unmet` is only for the hover text.
+  // FW / server IP only when the session has that step.
+  const unmet = $derived.by(() => {
+    const v = device.verdicts;
+    const kinds = new Set(app.run?.steps.map((s) => s.kind) ?? []);
+    const out: string[] = [];
+    if (kinds.has('firm') && v.fwVersion !== 'pass') out.push('FW');
+    if (kinds.has('pers') && v.serverIp !== 'pass') out.push('server IP');
+    if (v.serverConnection !== 'pass') out.push('server connected');
+    if (v.gps !== 'pass') out.push('GPS');
+    return out;
+  });
+  // green / orange / red for a finished auto slot.
+  const autoResult = $derived(
+    !slot || active || rd?.ok == null
+      ? null
+      : rd.ok === false
+        ? 'fail'
+        : rd.verified
+          ? 'pass'
+          : 'warn',
   );
   const pct = $derived(rd ? percent(rd.sent, rd.total) : 0);
   const step = $derived(
     rd && rd.stepIndex != null ? app.run?.steps[rd.stepIndex] : undefined,
   );
   const dotClass = $derived(
-    rd?.ok === false && !active
-      ? 'fail'
-      : device.state === 'ready' && rd?.ok === true
-        ? 'pass'
-        : device.state,
+    waiting
+      ? 'probing'
+      : autoResult
+        ? autoResult
+        : rd?.ok === false && !active
+        ? 'fail'
+        : device.state === 'ready' && rd?.ok === true
+          ? 'pass'
+          : device.state,
   );
 
   const f = $derived(device.fields);
@@ -42,6 +75,8 @@
     });
     if (ok) api.cancelRun(device.port);
   }
+
+  const simPresent = $derived(device.simUnitPresent);
 
   // Which field was just copied (shows a tick for a moment). View-only state.
   let copied = $state<string | null>(null);
@@ -94,8 +129,18 @@
 
     {#if rd}
       <span class="sep"></span>
-      {#if active}
+      {#if slot && !active && slot !== 'done'}
+        <span class="phase" class:v-warn={slot === 'noImei'}>
+          {#if slot === 'checking' || slot === 'booting'}
+            <i class="codicon codicon-loading codicon-modifier-spin"></i>
+          {:else if slot === 'noImei'}
+            <i class="codicon codicon-warning"></i>
+          {/if}
+          {slotLabel[slot]}
+        </span>
+      {:else if active}
         <span class="phase">
+          {#if slot === 'retrying'}<span class="v-warn">Retrying ·</span>{/if}
           {#if step}<span class="muted">Step {rd.stepIndex! + 1}/{app.run!.steps.length}</span>
             {step.label} ·{/if}
           {#if rd.phase === 'postStaging' && rd.action}<span class="muted">After staging</span>
@@ -103,6 +148,26 @@
           {phaseLabel[rd.phase]}
           {#if rd.phase === 'transferring'}<span class="mono">{pct.toFixed(0)}%</span>{/if}
         </span>
+      {:else if autoResult === 'pass'}
+        <span class="v-pass result"><i class="codicon codicon-pass-filled"></i> Passed: swap unit</span>
+      {:else if autoResult === 'warn'}
+        <span class="v-warn result" title="Waiting for: {unmet.join(', ')}">
+          <i class="codicon codicon-loading codicon-modifier-spin"></i> Staged: awaiting connection
+        </span>
+      {:else if autoResult === 'fail'}
+        <span class="v-fail result selectable" title={rd.message ?? ''}>
+          <i class="codicon codicon-error"></i>
+          {rd.phase === 'cancelled' ? 'Cancelled: staging stopped' : 'Failed: staging unsuccessful'}
+        </span>
+        {#if slot === 'done'}
+          <button
+            class="btn secondary small"
+            title="Stage this unit again"
+            onclick={() => api.autoRetry(device.port)}
+          >
+            <i class="codicon codicon-debug-restart"></i> Retry
+          </button>
+        {/if}
       {:else if rd.ok === true}
         <span class="v-pass result"><i class="codicon codicon-pass-filled"></i> Passed</span>
       {:else if rd.ok === false}
@@ -113,6 +178,29 @@
     {/if}
 
     <span class="spacer"></span>
+    {#if app.run?.auto && rd && (rd.unitsPassed || rd.unitsFailed || rd.unitsUnverified)}
+      <span
+        class="units mono"
+        title="Units in this slot this session: ✓ passed (all checks green), ! staged but left before going all green, ✗ failed staging"
+      >
+        <span class="v-pass">✓{rd.unitsPassed}</span>
+        {#if rd.unitsUnverified}<span class="v-warn">!{rd.unitsUnverified}</span>{/if}
+        {#if rd.unitsFailed}<span class="v-fail">✗{rd.unitsFailed}</span>{/if}
+      </span>
+    {/if}
+    {#if simPresent != null && app.settings.autoStage}
+      <button
+        class="icon-btn"
+        title={simPresent
+          ? 'Pull unit: the simulated unit goes silent (the port stays open)'
+          : 'Insert new unit: random IMEI, boots with debug output'}
+        aria-label={simPresent ? 'Pull simulated unit' : 'Insert new simulated unit'}
+        onclick={() =>
+          simPresent ? api.simPullUnit(device.port) : api.simInsertUnit(device.port)}
+      >
+        <i class="codicon {simPresent ? 'codicon-debug-disconnect' : 'codicon-plug'}"></i>
+      </button>
+    {/if}
     {#if active}
       <button class="icon-btn" title="Abort this device" aria-label="Abort" onclick={abort}>
         <i class="codicon codicon-debug-stop"></i>
@@ -129,7 +217,9 @@
   </header>
 
   <div class="fields">
-    {#if device.state === 'error' || device.state === 'unresponsive'}
+    {#if slot && device.state === 'unresponsive'}
+      <span class="muted detail"><i class="codicon codicon-circle-large-outline"></i> No unit in this slot</span>
+    {:else if device.state === 'error' || device.state === 'unresponsive'}
       <span class="v-fail detail selectable"><i class="codicon codicon-warning"></i> {device.detail}</span>
     {:else}
       {@render copyChip('IMEI', f.imei)}
@@ -154,7 +244,12 @@
     {/if}
   </div>
 
-  <div class="progress" class:ok={rd?.ok === true} class:bad={rd?.ok === false}>
+  <div
+    class="progress"
+    class:ok={autoResult ? autoResult === 'pass' : rd?.ok === true}
+    class:warn={autoResult === 'warn'}
+    class:bad={rd?.ok === false}
+  >
     <div style="width: {rd ? (rd.ok != null ? 100 : pct) : 0}%"></div>
   </div>
 
@@ -203,6 +298,11 @@
   }
   .spacer {
     flex: 1;
+  }
+  .units {
+    display: inline-flex;
+    gap: 6px;
+    font-size: 11px;
   }
   .fields {
     display: flex;

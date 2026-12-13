@@ -62,6 +62,47 @@
     </li>
   </ol>
 
+  <h2>Auto stage</h2>
+  <p>
+    For a bench where each slot has its own USB-serial adapter. Turn it on in
+    <b>Settings → Dev → Enable auto stage</b>, connect the ports, then press <b>Devices → Auto</b>.
+    From then on you only swap units: each slot stages every new unit by itself, on its own
+    timeline, with the steps that were set when you pressed Auto.
+  </p>
+  <ul>
+    <li>
+      A slot with no unit shows <b>Waiting for unit</b>. When the new unit starts printing, the
+      slot waits for it to boot, checks it answers, opens the status screen to read its IMEI, and
+      stages it.
+    </li>
+    <li>
+      A finished unit shows <span class="v-warn">Staged: awaiting connection</span> until FW, server
+      IP, server connection and GPS are all green (FW and server IP only when those steps are
+      staged), then <span class="v-pass">Passed: swap unit</span>. If staging didn't work it shows
+      <span class="v-fail">Failed: staging unsuccessful</span>. Only green units count as passed; a
+      unit pulled before going all green is counted separately in orange. The after-run screen and
+      tracker row
+      work as in a normal run. When the slot goes quiet (the unit was pulled) it goes back to
+      waiting.
+    </li>
+    <li>
+      A unit that fails is retried once automatically. If it fails again, the card shows
+      <b>Failed</b> with a <b>Retry</b> button. A unit is never staged twice in a row unless you
+      press Retry.
+    </li>
+    <li>
+      <b>No IMEI: check unit</b>: the unit answered but its status screen shows no IMEI, so it is not
+      staged. The slot keeps checking.
+    </li>
+    <li>
+      <b>Stop auto</b> takes no new units and lets slots that are staging finish. <b>Abort</b>
+      cancels everything at once.
+    </li>
+    <li>
+      How long a slot must be silent before it is checked is set in Settings → Dev (default 5 s).
+    </li>
+  </ul>
+
   <h2>What a run does per unit</h2>
   <ul>
     <li>

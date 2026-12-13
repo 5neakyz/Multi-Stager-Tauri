@@ -23,12 +23,16 @@ with a plain string message.
 | `reset_steps` | – | – | Clear all: built-in steps only, default order, unticked, no files. Refused during a run. |
 | `set_step_path` | `id, path: string \| null` | – | Setting a path enables the step. |
 | `pick_step_file` | `id` | – | Native picker in Rust; result arrives as `state://steps`. |
-| `update_settings` | `patch: SettingsPatch` | – | theme (`dark` \| `light` \| `system` \| `defaultrunner` \| `greenrunner` \| `purplerunner` \| `redrunner` \| `invertedrunner` \| `pinkrunner`), viewMode, activeView, activeDevice, broadcast, eraseBeforeFirmOrPers, postStaging, afterRunScreen, simulatorEnabled, devLog (shows the Dev Log view; turning it off stops recording and, if the Dev Log view is open, switches to Settings) |
+| `update_settings` | `patch: SettingsPatch` | – | theme (`dark` \| `light` \| `system` \| `defaultrunner` \| `greenrunner` \| `purplerunner` \| `redrunner` \| `invertedrunner` \| `pinkrunner`), viewMode, activeView, activeDevice, broadcast, eraseBeforeFirmOrPers, postStaging, afterRunScreen, simulatorEnabled, devLog (shows the Dev Log view; turning it off stops recording and, if the Dev Log view is open, switches to Settings), autoStage (shows the Auto button; turning it off stops a running auto session), autoSilenceSecs (2–60, clamped) |
 | `set_sim_devices` | `devices: SimDevice[]` | – | Edit / remove simulated devices (whole list). Unknown ids and IMEIs that aren't 15 digits are rejected; removed ports are deselected and their sim "flash" forgotten. Refused during a run. |
 | `add_sim_device` | – | `number` (id) | Standard SG14 on the lowest free `SIMn`, random IMEI. Max 16. |
 | `randomize_sim_imei` | `id: number` | – | New random, Luhn-valid IMEI. |
 | `start_run` | – | `number` (run id) | Validates plan, runs on Ready devices. |
-| `cancel_run` | `port?: string` | – | All devices when omitted. |
+| `cancel_run` | `port?: string` | – | All devices when omitted. In an auto session, Abort all also ends the session; with a port it cancels that slot's current unit (not retried). |
+| `start_auto` | – | `number` (run id) | Auto stage session on every connected port (Unresponsive = empty slot, Error skipped). Needs `settings.autoStage`; plan validated once. `RunView.auto = true` until it ends. |
+| `stop_auto` | – | – | No new units; slots already staging finish, then the session ends (`RunView.stopping` meanwhile). |
+| `auto_retry` | `port` | – | Restage the unit in a finished slot (slot `done`), IMEI guard or not. One attempt. |
+| `sim_pull_unit` / `sim_insert_unit` | `port` | – | Connected `SIMn` port only: the unit goes silent / a new unit (random IMEI, factory flash) boots with debug output. Emits `state://devices`. |
 | `clear_tracker` | – | – | |
 | `export_tracker` | – | – | Save dialog in Rust. |
 | `choose_tracker_location` / `reset_tracker_location` | – | – | Where the live CSV is written. |
@@ -38,6 +42,12 @@ with a plain string message.
 | `clear_dev_log` | – | – | Dev log buffer + current file; recording continues. |
 | `set_dev_log_recording` | `on: boolean` | – | Dev Log view Record / Stop. Starting opens a new file and needs `settings.devLog`. Not persisted. |
 | `list_commands` | – | `CommandView[]` | Also in the snapshot. |
+| `set_power_config` | `config: PowerConfig` | – | Power Supply form values (port, voltage, ON/OFF minutes), persisted in `settings.power`. |
+| `power_set_voltage` | `port, voltage: string` | – | `VSET1:x.xx` then `VSET1?` readback check. 0–30 V, 2 decimals. Needs `settings.powerSupply`. Result in `state://power`. |
+| `power_toggle_output` | `port` | – | `STATUS?` → `OUT1`/`OUT0` → verify. Logged to the log and `power-state.log`. |
+| `power_refresh` | `port` | – | Reads output state and setpoint; changes nothing. |
+| `power_start_cycle` | `port, onMinutes, offMinutes` | – | ON/OFF loop until stopped (1–10080 min each). Always ends with the output OFF. |
+| `power_stop_cycle` | – | – | Stops the cycle (output switched OFF). Also on app exit and when `powerSupply` is turned off. |
 
 ## Events (Rust → UI)
 
@@ -60,6 +70,7 @@ Every `state://*` payload is the **complete** current value — replace, don't m
 | `state://devlog` | `{ recording, path }` | dev log recording started/stopped, or its file moved |
 | `devlog://entry` | `DevLogEntry` (`kind`: app \| tx \| rx \| parse) | every dev log entry, only while recording |
 | `devlog://cleared` | – | dev log cleared |
+| `state://power` | `PowerView` (`busy`, `output`, `setpoint`, `message`, `error`, `cycle`) | any power supply operation or cycle phase change |
 
 ## Key types (abridged)
 
@@ -75,12 +86,20 @@ interface DeviceView {
   fields: { imei, iccid, serverIp, serverConnection, gprs, gps, fwVersion, family, btName };
   verdicts: { fwVersion, serverIp, serverConnection, gprs, gps, btName };   // Verdict | null
   pushedFirmware: string | null; pushedPersonality: string | null;
+  simUnitPresent: boolean | null;   // simulated ports: unit plugged in
 }
+
+type SlotState = 'waiting' | 'booting' | 'checking' | 'noImei' | 'staging'
+               | 'retrying' | 'done' | 'stopped';
 
 interface RunView {
   id: number; running: boolean; startedAt: number; finishedAt: number | null;
   steps: { id, kind, label, fileName, size }[];
-  devices: { port, phase, stepIndex, sent, total, ok, message, failedStepId, action }[];
+  devices: { port, phase, stepIndex, sent, total, ok, message, failedStepId, action,
+             slot, imei, verified, unitsPassed, unitsFailed, unitsUnverified }[];
+             // last six: auto sessions; verified = staged OK and FW / server IP /
+             // server connected / GPS all green; unitsPassed counts only those
   skipped: string[]; sent: number; total: number;
+  auto: boolean; stopping: boolean;
 }
 ```

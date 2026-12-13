@@ -12,11 +12,13 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
+use crate::auto;
 use crate::connection;
 use crate::device::DeviceState;
 use crate::devlog;
 use crate::events;
 use crate::logger;
+use crate::power::{self, PowerConfig};
 use crate::protocol::commands::{self as cmd_table, CommandId};
 use crate::protocol::keyboard;
 use crate::protocol::timing::KEY_GAP;
@@ -286,6 +288,9 @@ pub struct SettingsPatch {
     pub after_run_screen: Option<AfterRunScreen>,
     pub simulator_enabled: Option<bool>,
     pub dev_log: Option<bool>,
+    pub power_supply: Option<bool>,
+    pub auto_stage: Option<bool>,
+    pub auto_silence_secs: Option<u32>,
 }
 
 #[tauri::command]
@@ -298,7 +303,30 @@ pub fn update_settings(st: State<'_, AppState>, patch: SettingsPatch) -> Res<()>
     if patch.dev_log == Some(false) {
         st.set_dev_log_recording(false)?;
     }
+    // Hiding the Power Supply view stops a running cycle (output goes OFF).
+    if patch.power_supply == Some(false) {
+        st.power.stop_cycle(&st.app);
+    }
+    // Hiding the Auto button stops a running auto session (staging units finish).
+    if patch.auto_stage == Some(false) && st.auto.lock().unwrap().is_some() {
+        auto::stop_auto(st.app.clone())?;
+    }
     st.with_settings(|s| {
+        if let Some(v) = patch.auto_stage {
+            s.auto_stage = v;
+        }
+        if let Some(v) = patch.auto_silence_secs {
+            s.auto_silence_secs = v.clamp(
+                crate::settings::AUTO_SILENCE_MIN,
+                crate::settings::AUTO_SILENCE_MAX,
+            );
+        }
+        if let Some(v) = patch.power_supply {
+            s.power_supply = v;
+            if !v && s.active_view == "power" {
+                s.active_view = "settings".into();
+            }
+        }
         if let Some(v) = patch.dev_log {
             s.dev_log = v;
             // Its view disappears with it.
@@ -406,6 +434,41 @@ pub fn start_run(app: AppHandle) -> Res<u64> {
 #[tauri::command]
 pub fn cancel_run(app: AppHandle, port: Option<String>) -> Res<()> {
     run::cancel_run(app, port)
+}
+
+// ---- auto stage (Settings → Dev → Enable auto stage) -------------------------------------
+
+#[tauri::command]
+pub fn start_auto(app: AppHandle) -> Res<u64> {
+    auto::start_auto(app)
+}
+
+#[tauri::command]
+pub fn stop_auto(app: AppHandle) -> Res<()> {
+    auto::stop_auto(app)
+}
+
+#[tauri::command]
+pub fn auto_retry(app: AppHandle, port: String) -> Res<()> {
+    auto::retry(app, port)
+}
+
+/// Simulated port: pull the unit out (the port stays open, the unit goes silent).
+#[tauri::command]
+pub fn sim_pull_unit(st: State<'_, AppState>, port: String) -> Res<()> {
+    crate::serial::sim::pull_unit(&port)?;
+    logger::info(&port, "Simulated unit pulled");
+    st.emit_devices();
+    Ok(())
+}
+
+/// Simulated port: plug in a new unit (random IMEI, factory flash, boots).
+#[tauri::command]
+pub fn sim_insert_unit(st: State<'_, AppState>, port: String) -> Res<()> {
+    crate::serial::sim::insert_unit(&port)?;
+    logger::info(&port, "New simulated unit inserted");
+    st.emit_devices();
+    Ok(())
 }
 
 // ---- tracker ------------------------------------------------------------------------
@@ -553,4 +616,89 @@ pub fn clear_dev_log() {
 #[tauri::command]
 pub fn list_commands() -> Vec<cmd_table::CommandView> {
     cmd_table::list()
+}
+
+// ---- bench power supply (Settings → Dev → Power supply) --------------------------------
+//
+// Operations return at once; the result arrives in `state://power`.
+
+fn ensure_power_enabled(st: &AppState) -> Res<()> {
+    if st.settings.lock().unwrap().power_supply {
+        Ok(())
+    } else {
+        Err("Enable the power supply in Settings → Dev first.".into())
+    }
+}
+
+/// Remember the form values (port, voltage, ON/OFF minutes).
+fn remember_power(st: &AppState, f: impl FnOnce(&mut PowerConfig)) -> Res<()> {
+    st.with_settings(|s| {
+        f(&mut s.power);
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub fn set_power_config(st: State<'_, AppState>, config: PowerConfig) -> Res<()> {
+    remember_power(&st, |c| {
+        *c = PowerConfig {
+            port: config.port.filter(|p| !p.trim().is_empty()),
+            on_minutes: config.on_minutes.clamp(1, power::MAX_MINUTES),
+            off_minutes: config.off_minutes.clamp(1, power::MAX_MINUTES),
+            voltage: config.voltage.trim().to_string(),
+        }
+    })
+}
+
+#[tauri::command]
+pub fn power_set_voltage(app: AppHandle, port: String, voltage: String) -> Res<()> {
+    let st = app.state::<AppState>();
+    ensure_power_enabled(&st)?;
+    power::set_voltage_op(app.clone(), &port, &voltage)?;
+    remember_power(&st, |c| {
+        c.port = Some(port);
+        c.voltage = voltage.trim().to_string();
+    })
+}
+
+#[tauri::command]
+pub fn power_toggle_output(app: AppHandle, port: String) -> Res<()> {
+    let st = app.state::<AppState>();
+    ensure_power_enabled(&st)?;
+    power::toggle_output_op(app.clone(), &port)?;
+    remember_power(&st, |c| c.port = Some(port))
+}
+
+#[tauri::command]
+pub fn power_refresh(app: AppHandle, port: String) -> Res<()> {
+    let st = app.state::<AppState>();
+    ensure_power_enabled(&st)?;
+    power::refresh_op(app.clone(), &port)?;
+    remember_power(&st, |c| c.port = Some(port))
+}
+
+#[tauri::command]
+pub fn power_start_cycle(
+    app: AppHandle,
+    port: String,
+    on_minutes: u32,
+    off_minutes: u32,
+) -> Res<()> {
+    let st = app.state::<AppState>();
+    ensure_power_enabled(&st)?;
+    power::start_cycle(app.clone(), &port, on_minutes, off_minutes)?;
+    remember_power(&st, |c| {
+        c.port = Some(port);
+        c.on_minutes = on_minutes;
+        c.off_minutes = off_minutes;
+    })
+}
+
+#[tauri::command]
+pub fn power_stop_cycle(app: AppHandle) -> Res<()> {
+    let st = app.state::<AppState>();
+    if !st.power.stop_cycle(&app) {
+        return Err("No power cycle is running.".into());
+    }
+    Ok(())
 }

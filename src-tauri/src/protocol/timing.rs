@@ -44,6 +44,15 @@ pub const TRACKER_POST_RUN_WAIT: Duration = Duration::from_secs(5);
 /// (avoids recording half-drawn screens).
 pub const TRACKER_SETTLE: Duration = Duration::from_millis(250);
 
+/// Auto stage: after a unit's first output, wait at least this long before
+/// the first check-in. Boot output has gaps of 6–7 s, longer than the default
+/// silence period, so silence alone would check in mid-boot.
+pub const AUTO_MIN_BOOT: Duration = Duration::from_secs(10);
+/// Auto stage check-in: how long to wait for the status screen to show an IMEI.
+pub const AUTO_STATUS_WAIT: Duration = Duration::from_secs(3);
+/// Auto stage: how often each slot looks at its port.
+pub const AUTO_POLL: Duration = Duration::from_millis(100);
+
 /// Terminal bytes are batched and emitted to the UI at most this often.
 pub const TERMINAL_EMIT_INTERVAL: Duration = Duration::from_millis(30);
 /// Screen text is re-parsed for fields at most this often.
