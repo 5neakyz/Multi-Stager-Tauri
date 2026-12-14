@@ -1,5 +1,7 @@
 # To do (NOT NOT DO ANYTHING UNLESS EXPLICITLY ASKED FROM HERE)
 
+change default theme to vs code style
+
 check logs work correctly across user accounts
 check log overflow behaviour
 
