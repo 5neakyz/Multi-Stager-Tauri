@@ -41,6 +41,8 @@ pub const HEADER: [&str; 9] = [
 ];
 
 pub const NA: &str = "N/A";
+/// Default file name of the live tracker CSV.
+pub const FILE_NAME: &str = "tracker_log.csv";
 /// Archive the oldest rows once the live file has more than this many.
 pub const MAX_ROWS: usize = 5000;
 /// Rows left in the live file after archiving (headroom so archiving is rare).
@@ -220,6 +222,47 @@ impl Tracker {
         fs::copy(&*path, dest)
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+}
+
+/// Move the default tracker CSV and its archives from `from` (the old
+/// per-user data folder) to `to` (the shared log folder). Skipped when `to`
+/// already has a tracker file, so nothing is ever overwritten.
+pub fn migrate(from: &Path, to: &Path) {
+    let old = from.join(FILE_NAME);
+    let new = to.join(FILE_NAME);
+    if !old.is_file() || new.exists() {
+        return;
+    }
+    let stem = FILE_NAME.trim_end_matches(".csv");
+    let mut files = vec![old];
+    if let Ok(rd) = fs::read_dir(from) {
+        files.extend(rd.flatten().map(|e| e.path()).filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(&format!("{stem}_archive_")) && n.ends_with(".csv"))
+        }));
+    }
+    for src in files {
+        let Some(name) = src.file_name() else { continue };
+        let dest = to.join(name);
+        if dest.exists() {
+            continue;
+        }
+        // rename fails across drives: fall back to copy + delete.
+        let moved = fs::rename(&src, &dest).is_ok()
+            || (fs::copy(&src, &dest).is_ok() && fs::remove_file(&src).is_ok());
+        if moved {
+            crate::logger::info(
+                "tracker",
+                format!("Moved {} to {}", src.display(), dest.display()),
+            );
+        } else {
+            crate::logger::warn(
+                "tracker",
+                format!("Could not move {} to {}", src.display(), dest.display()),
+            );
+        }
     }
 }
 
@@ -501,5 +544,25 @@ SRVR: {ip} {conn}\nGPRS: {gprs}\nGPS Fix: {gps}\n"
     #[test]
     fn screens_without_imei_are_ignored() {
         assert!(record_for(&fields::parse("Main Menu"), None, None, "x".into()).is_none());
+    }
+
+    #[test]
+    fn migrate_moves_live_file_and_archives_without_overwriting() {
+        let from = tempfile::tempdir().unwrap();
+        let to = tempfile::tempdir().unwrap();
+        fs::write(from.path().join(FILE_NAME), "old").unwrap();
+        fs::write(from.path().join("tracker_log_archive_20260101-000000.csv"), "a").unwrap();
+        fs::write(from.path().join("settings.json"), "{}").unwrap();
+        migrate(from.path(), to.path());
+        assert_eq!(fs::read_to_string(to.path().join(FILE_NAME)).unwrap(), "old");
+        assert!(to.path().join("tracker_log_archive_20260101-000000.csv").exists());
+        assert!(!from.path().join(FILE_NAME).exists());
+        assert!(from.path().join("settings.json").exists());
+
+        // A tracker already in the new folder is never overwritten.
+        fs::write(from.path().join(FILE_NAME), "older").unwrap();
+        migrate(from.path(), to.path());
+        assert_eq!(fs::read_to_string(to.path().join(FILE_NAME)).unwrap(), "old");
+        assert!(from.path().join(FILE_NAME).exists());
     }
 }

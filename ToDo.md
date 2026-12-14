@@ -4,16 +4,11 @@ check logs work correctly across user accounts
 check log overflow behaviour
 
 impove auto stage - to better detect units - see logs
-change colour of normal run to match auto-stage
-red: failed staging
-organge: staged succesfully; awaiting connection. ( server connection, gps true etc...)
-green: passed
 
+after reseting bluetooth name -> return to default show screen (prod screen) whatever is selected in staging options
+test all after staging tick boxes
 
 custom windows bar
-
-
-
 
 # Big changes that need more detail before they can be built.
 

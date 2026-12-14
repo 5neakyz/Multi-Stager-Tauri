@@ -40,6 +40,7 @@ pub fn connect(app: AppHandle) -> Result<(), String> {
     std::thread::spawn(move || {
         let st = app2.state::<AppState>();
         // Reconcile: close deselected ports and failed entries (retry them).
+        let mut closed = Vec::new();
         for port in st.devices.ports() {
             let failed = st
                 .devices
@@ -48,8 +49,10 @@ pub fn connect(app: AppHandle) -> Result<(), String> {
             if !selected.contains(&port) || failed {
                 st.devices.close(&port);
                 logger::info(&port, "Disconnected");
+                closed.push(port);
             }
         }
+        crate::run::forget_ports(&st, &closed);
         st.emit_devices();
 
         let events: Arc<AppEvents> = Arc::new(AppEvents { app: app2.clone() });
@@ -137,10 +140,11 @@ pub fn disconnect(app: AppHandle, ports: Option<Vec<String>>) -> Result<(), Stri
     let app2 = app.clone();
     std::thread::spawn(move || {
         let st = app2.state::<AppState>();
-        for p in targets {
-            st.devices.close(&p);
-            logger::info(&p, "Disconnected");
+        for p in &targets {
+            st.devices.close(p);
+            logger::info(p, "Disconnected");
         }
+        crate::run::forget_ports(&st, &targets);
         st.emit_devices();
     });
     Ok(())

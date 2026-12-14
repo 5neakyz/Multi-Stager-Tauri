@@ -17,6 +17,16 @@
 //! after-run screens redraw every second, so silence afterwards means the unit
 //! was removed or has changed screen.
 //!
+//! Most units also say when they have finished booting: a **ready line**
+//! (`Starting Main Loop`, `Debug on PORTA`; see `device::debug_lines`). A
+//! slot checks in [`AUTO_READY_GRACE`] after one, without waiting for the
+//! boot chatter to go quiet (which on a real SG14 took 11–47 s instead of
+//! ~3 s). Silence stays the fallback for units that print no ready line.
+//!
+//! A finished unit that stops answering may only be asleep (battery units):
+//! before it counts as removed, the slot waits [`AUTO_WAKE_WAIT`] for the
+//! check-in's ESC to wake it.
+//!
 //! The decisions live in [`SlotLogic`], a pure state machine with no I/O, so
 //! they are unit-tested with made-up timestamps.
 
@@ -33,7 +43,9 @@ use crate::logger;
 use crate::parsing::fields;
 use crate::parsing::verdicts::{Verdict, Verdicts};
 use crate::protocol::commands::{self, CommandId};
-use crate::protocol::timing::{AUTO_MIN_BOOT, AUTO_POLL, AUTO_STATUS_WAIT, KEY_GAP};
+use crate::protocol::timing::{
+    AUTO_MIN_BOOT, AUTO_POLL, AUTO_READY_GRACE, AUTO_STATUS_WAIT, AUTO_WAKE_WAIT, KEY_GAP,
+};
 use crate::run;
 use crate::settings::StepKind;
 use crate::staging::plan::{self, Plan};
@@ -95,6 +107,8 @@ pub struct SlotLogic {
     boot_from_debug: bool,
     /// Done / NoImei: first debug line since `checked_at` (the unit rebooted).
     debug_since_check: Option<Instant>,
+    /// Last ready line since `checked_at`: the unit has finished booting.
+    ready_at: Option<Instant>,
     /// The IMEI this slot last staged (never staged again without Retry).
     pub last_imei: Option<String>,
     /// Retry pressed: the next check-in stages the unit whatever its IMEI.
@@ -120,6 +134,7 @@ impl SlotLogic {
             boot_from: None,
             boot_from_debug: false,
             debug_since_check: None,
+            ready_at: None,
             last_imei: None,
             retry_requested: false,
         }
@@ -134,6 +149,18 @@ impl SlotLogic {
     pub fn request_retry(&mut self) {
         self.retry_requested = true;
         self.check_now = true;
+    }
+
+    /// Note the port's last ready line (call before [`Self::poll`]).
+    pub fn ready_seen(&mut self, last_ready_rx: Option<Instant>) {
+        if let Some(t) = last_ready_rx.filter(|&t| t > self.checked_at) {
+            self.ready_at = Some(t);
+        }
+    }
+
+    /// A ready line was printed and its grace time has passed.
+    fn ready_due(&self, now: Instant) -> bool {
+        self.ready_at.is_some_and(|t| now >= t + AUTO_READY_GRACE)
     }
 
     /// Look at the port's output times; true when it's time to check in.
@@ -162,7 +189,7 @@ impl SlotLogic {
                 } else if new_output && self.boot_from.is_none() {
                     self.boot_from = Some(last_rx);
                 }
-                if self.check_now {
+                if self.check_now || self.ready_due(now) {
                     return true;
                 }
                 match self.boot_from {
@@ -181,7 +208,7 @@ impl SlotLogic {
                 if self.debug_since_check.is_none() {
                     self.debug_since_check = new_debug;
                 }
-                if self.check_now {
+                if self.check_now || self.ready_due(now) {
                     return true;
                 }
                 match self.debug_since_check {
@@ -199,6 +226,7 @@ impl SlotLogic {
         self.checked_at = now;
         self.check_now = false;
         self.debug_since_check = None;
+        self.ready_at = None;
         let retry = std::mem::take(&mut self.retry_requested);
         let t = match result {
             CheckResult::NotAlive if self.phase == SlotPhase::Empty => Transition::StillEmpty,
@@ -262,6 +290,7 @@ impl SlotLogic {
     pub fn rearm(&mut self, now: Instant) {
         self.checked_at = now;
         self.debug_since_check = None;
+        self.ready_at = None;
     }
 }
 
@@ -615,6 +644,7 @@ fn slot_loop(
 
         let (last_rx, last_debug_rx) = h.rx_times();
         let silence = Duration::from_secs(st.settings.lock().unwrap().auto_silence_secs as u64);
+        logic.ready_seen(h.last_ready());
         if !logic.poll(Instant::now(), last_rx, last_debug_rx, silence) {
             if logic.booting() != shown_booting {
                 shown_booting = logic.booting();
@@ -633,7 +663,11 @@ fn slot_loop(
             .find(|d| d.port == port)
             .and_then(|d| d.slot);
         set_slot(SlotState::Checking);
-        let result = check_in(h, &session.aborted);
+        let mut result = check_in(h, &session.aborted);
+        if result == CheckResult::NotAlive && logic.phase == SlotPhase::Done {
+            // Removed, or asleep and woken by the check-in's ESC?
+            result = recheck_if_woken(h, &session.aborted);
+        }
         if session.aborted() {
             break;
         }
@@ -731,6 +765,29 @@ fn stage_unit(
         },
     );
     runner::stage_device(h, plan, &cancel, tracker)
+}
+
+/// A finished unit stopped answering. A sleeping unit wakes on the check-in's
+/// ESC and prints within [`AUTO_WAKE_WAIT`]: check in again if it does. A
+/// unit that was swapped meanwhile also prints, and is then found as new.
+fn recheck_if_woken(h: &DeviceHandle, abort: &AtomicBool) -> CheckResult {
+    let since = Instant::now();
+    let deadline = since + AUTO_WAKE_WAIT;
+    while Instant::now() < deadline {
+        if abort.load(Ordering::Relaxed) {
+            return CheckResult::NotAlive;
+        }
+        if h.rx_times().0 > since {
+            // Give a waking unit time to reach its main loop.
+            let ready_by = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < ready_by && h.last_ready().is_none_or(|t| t <= since) {
+                std::thread::sleep(AUTO_POLL);
+            }
+            return check_in(h, abort);
+        }
+        std::thread::sleep(AUTO_POLL);
+    }
+    CheckResult::NotAlive
 }
 
 /// Check in on a slot: alive check, then the status screen and its IMEI.
@@ -869,6 +926,87 @@ mod tests {
         assert_eq!(l.staged(&ok(), false), AfterStage::Final);
         l.rearm(t);
         l
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// The SG14 power-on from the dev log: output every few seconds for 51 s
+    /// (largest early gap 5.4 s), `Starting Main Loop` at 2.3 s. The ready line
+    /// gets a check-in at ~2.8 s; silence alone would wait until 11.5 s.
+    #[test]
+    fn ready_line_checks_in_without_waiting_for_silence() {
+        let t0 = Instant::now();
+        let mut l = SlotLogic::new(t0);
+        assert!(l.poll(t0, t0, None, SILENCE));
+        assert_eq!(l.checked(t0, CheckResult::NotAlive), Transition::StillEmpty);
+        let boot = t0 + s(10);
+        let ready = boot + ms(2_300);
+        // Boot chatter, no ready line yet: keep waiting.
+        l.ready_seen(None);
+        assert!(!l.poll(boot + ms(2_000), boot + ms(2_000), Some(boot), SILENCE));
+        // Ready line; still printing, but check in after the grace time.
+        l.ready_seen(Some(ready));
+        assert!(!l.poll(ready + ms(300), ready + ms(300), Some(ready), SILENCE));
+        assert!(l.poll(ready + ms(500), ready + ms(450), Some(ready), SILENCE));
+        // A ready line from before the check-in doesn't trigger again.
+        let now = ready + ms(600);
+        assert_eq!(
+            l.checked(now, CheckResult::Imei("351234567890128".into())),
+            Transition::Stage("351234567890128".into())
+        );
+        l.staged(&ok(), false);
+        l.rearm(now + s(60));
+        l.ready_seen(Some(ready));
+        assert!(!l.poll(now + s(61), now + s(61), Some(ready), SILENCE));
+        // Done, then a reboot: its ready line checks in at once too.
+        let reboot = now + s(70);
+        l.ready_seen(Some(reboot + ms(2_300)));
+        assert!(l.poll(reboot + ms(2_800), reboot + ms(2_800), Some(reboot), SILENCE));
+    }
+
+    /// Against the simulator: an inserted unit prints its ready line ~2.3 s
+    /// after power-on and answers a check-in right then.
+    #[test]
+    fn inserted_unit_is_ready_after_its_main_loop_starts() {
+        let devices = DeviceManager::default();
+        let h = devices.open("SIM95", Arc::new(Null)).unwrap();
+        let abort = AtomicBool::new(false);
+        let before = Instant::now();
+        sim::insert_unit("SIM95").unwrap();
+        let deadline = before + s(5);
+        while h.last_ready().is_none_or(|t| t < before) && Instant::now() < deadline {
+            std::thread::sleep(ms(20));
+        }
+        let ready = h.last_ready().expect("ready line seen");
+        assert!(ready - before < s(3), "ready after {:?}", ready - before);
+        std::thread::sleep(AUTO_READY_GRACE);
+        assert!(matches!(check_in(&h, &abort), CheckResult::Imei(_)));
+        // Found well before the 10 s minimum boot time of the silence rule.
+        assert!(before.elapsed() < AUTO_MIN_BOOT, "{:?}", before.elapsed());
+        devices.close_all();
+    }
+
+    /// A sleeping battery unit is woken by the check-in's ESC: not "removed".
+    #[test]
+    fn sleeping_unit_is_woken_not_removed() {
+        sim::add_for_test(sim::SimDevice {
+            id: 96,
+            model: sim::SimModel::Sg301,
+            behaviour: sim::SimBehaviour::OnBattery,
+            imei: "351234567890961".into(),
+        });
+        let devices = DeviceManager::default();
+        let h = devices.open("SIM96", Arc::new(Null)).unwrap();
+        let abort = AtomicBool::new(false);
+        // The ESC that found it asleep (wake-up takes 6 s; 0.12 s in tests).
+        h.write(&[0x1b], KEY_GAP).unwrap();
+        assert_eq!(
+            recheck_if_woken(&h, &abort),
+            CheckResult::Imei("351234567890961".into())
+        );
+        devices.close_all();
     }
 
     #[test]

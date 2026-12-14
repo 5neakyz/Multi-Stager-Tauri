@@ -180,8 +180,11 @@ impl Actor {
             if !bytes.is_empty() {
                 s.last_rx = now;
             }
-            if debug {
+            if debug.debug {
                 s.last_debug_rx = Some(now);
+            }
+            if debug.ready {
+                s.last_ready_rx = Some(now);
             }
             s.screen.feed(bytes);
             s.history.push(&display)

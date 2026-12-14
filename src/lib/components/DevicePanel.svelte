@@ -21,8 +21,8 @@
   );
   const waiting = $derived(slot === 'waiting' || slot === 'booting' || slot === 'checking');
 
-  // Auto stage: a unit that staged OK is Passed once Rust has seen all its
-  // checks green (rd.verified). `unmet` is only for the hover text.
+  // A unit that staged OK (normal run or auto stage) is Passed once Rust has
+  // seen all its checks green (rd.verified). `unmet` is only for the hover text.
   // FW / server IP only when the session has that step.
   const unmet = $derived.by(() => {
     const v = device.verdicts;
@@ -34,15 +34,9 @@
     if (v.gps !== 'pass') out.push('GPS');
     return out;
   });
-  // green / orange / red for a finished auto slot.
-  const autoResult = $derived(
-    !slot || active || rd?.ok == null
-      ? null
-      : rd.ok === false
-        ? 'fail'
-        : rd.verified
-          ? 'pass'
-          : 'warn',
+  // red: staging failed · orange: staged, awaiting connection · green: passed.
+  const result = $derived(
+    active || rd?.ok == null ? null : rd.ok === false ? 'fail' : rd.verified ? 'pass' : 'warn',
   );
   const pct = $derived(rd ? percent(rd.sent, rd.total) : 0);
   const step = $derived(
@@ -51,13 +45,9 @@
   const dotClass = $derived(
     waiting
       ? 'probing'
-      : autoResult
-        ? autoResult
-        : rd?.ok === false && !active
-        ? 'fail'
-        : device.state === 'ready' && rd?.ok === true
-          ? 'pass'
-          : device.state,
+      : result === 'fail' || (result && (slot || device.state === 'ready'))
+        ? result
+        : device.state,
   );
 
   const f = $derived(device.fields);
@@ -148,13 +138,15 @@
           {phaseLabel[rd.phase]}
           {#if rd.phase === 'transferring'}<span class="mono">{pct.toFixed(0)}%</span>{/if}
         </span>
-      {:else if autoResult === 'pass'}
-        <span class="v-pass result"><i class="codicon codicon-pass-filled"></i> Passed: swap unit</span>
-      {:else if autoResult === 'warn'}
+      {:else if result === 'pass'}
+        <span class="v-pass result">
+          <i class="codicon codicon-pass-filled"></i> {slot ? 'Passed: swap unit' : 'Passed'}
+        </span>
+      {:else if result === 'warn'}
         <span class="v-warn result" title="Waiting for: {unmet.join(', ')}">
           <i class="codicon codicon-loading codicon-modifier-spin"></i> Staged: awaiting connection
         </span>
-      {:else if autoResult === 'fail'}
+      {:else if result === 'fail' && slot}
         <span class="v-fail result selectable" title={rd.message ?? ''}>
           <i class="codicon codicon-error"></i>
           {rd.phase === 'cancelled' ? 'Cancelled: staging stopped' : 'Failed: staging unsuccessful'}
@@ -168,9 +160,7 @@
             <i class="codicon codicon-debug-restart"></i> Retry
           </button>
         {/if}
-      {:else if rd.ok === true}
-        <span class="v-pass result"><i class="codicon codicon-pass-filled"></i> Passed</span>
-      {:else if rd.ok === false}
+      {:else if result === 'fail'}
         <span class="v-fail result selectable" title={rd.message ?? ''}>
           <i class="codicon codicon-error"></i> {rd.message}
         </span>
@@ -246,8 +236,8 @@
 
   <div
     class="progress"
-    class:ok={autoResult ? autoResult === 'pass' : rd?.ok === true}
-    class:warn={autoResult === 'warn'}
+    class:ok={result === 'pass'}
+    class:warn={result === 'warn'}
     class:bad={rd?.ok === false}
   >
     <div style="width: {rd ? (rd.ok != null ? 100 : pct) : 0}%"></div>

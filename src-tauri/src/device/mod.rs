@@ -65,6 +65,9 @@ pub struct DeviceShared {
     pub last_rx: Instant,
     /// When the port last produced a debug line (`dd/mm/yy,hh:mm:ss …`).
     pub last_debug_rx: Option<Instant>,
+    /// When the port last printed a ready line (`Starting Main Loop`,
+    /// `Debug on PORTA`): the unit has finished booting.
+    pub last_ready_rx: Option<Instant>,
 }
 
 impl DeviceShared {
@@ -81,6 +84,7 @@ impl DeviceShared {
             pushed_personality: None,
             last_rx: Instant::now(),
             last_debug_rx: None,
+            last_ready_rx: None,
         }
     }
 
@@ -261,6 +265,11 @@ impl DeviceHandle {
     pub fn rx_times(&self) -> (Instant, Option<Instant>) {
         let s = self.shared.lock().unwrap();
         (s.last_rx, s.last_debug_rx)
+    }
+
+    /// When the port last printed a ready line (the unit finished booting).
+    pub fn last_ready(&self) -> Option<Instant> {
+        self.shared.lock().unwrap().last_ready_rx
     }
 
     /// Liveness check (doc 02 §5): up to 5 × (ESC, ≤500 ms) waiting for

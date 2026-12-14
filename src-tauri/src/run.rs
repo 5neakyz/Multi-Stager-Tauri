@@ -171,6 +171,10 @@ fn coordinate(
             let tracker = tracker.clone();
             std::thread::spawn(move || {
                 let out = runner::stage_device(&h, &plan, &cancel, &tracker);
+                // Only screens shown after staging may turn the unit green.
+                if out.ok {
+                    h.shared.lock().unwrap().forget_readings();
+                }
                 (h, out)
             })
         })
@@ -189,6 +193,10 @@ fn coordinate(
     // device, then P-25: post-run tracker capture from that screen.
     after_run_screen(&st, &st.devices.handles());
     st.tracker_capture.store(true, Ordering::Relaxed);
+    // Readings that went green before the result was recorded.
+    for (h, _) in &results {
+        verify_pass(&st, &h.port);
+    }
 
     let passed = results.iter().filter(|(_, o)| o.ok).count();
     tracker.update(true, |v| {
@@ -197,7 +205,10 @@ fn coordinate(
     });
     logger::info(
         "stager",
-        format!("Run finished: {passed}/{} passed", results.len()),
+        format!(
+            "Run finished: {passed}/{} staged OK (each is Passed once all its checks are green)",
+            results.len()
+        ),
     );
     st.cancels.lock().unwrap().clear();
     st.run_active.store(false, Ordering::SeqCst);
@@ -264,6 +275,52 @@ fn record_outcome(
     }
     if h.state() == DeviceState::Staging {
         st.devices.set_state(&h.port, DeviceState::Ready, None);
+    }
+}
+
+/// Ports were disconnected: drop their results from the last run, so a unit
+/// connected there next starts with no result. Once no port is left, the run
+/// itself is cleared (status bar too). Only called while no run is active.
+pub fn forget_ports(st: &AppState, ports: &[String]) {
+    let mut run = st.run.lock().unwrap();
+    let Some(tracker) = run.clone() else {
+        return;
+    };
+    tracker.update(true, |v| v.devices.retain(|d| !ports.contains(&d.port)));
+    if tracker.snapshot().devices.is_empty() {
+        *run = None;
+        let _ = st.app.emit(events::RUN, None::<RunView>);
+    }
+}
+
+/// After a normal run (or once an auto session has ended): a unit that staged
+/// OK is Passed the first time all its checks are green (FW / server IP when
+/// the run pushed them, server connected, GPS); until then it shows "Staged:
+/// awaiting connection". Called whenever a device's readings change. A running
+/// auto session does this itself, per unit (`auto::slot_loop`).
+pub fn verify_pass(st: &AppState, port: &str) {
+    let Some(tracker) = st.run.lock().unwrap().clone() else {
+        return;
+    };
+    let v = tracker.snapshot();
+    if v.auto && v.running {
+        return;
+    }
+    if !v
+        .devices
+        .iter()
+        .any(|d| d.port == port && d.ok == Some(true) && !d.verified)
+    {
+        return;
+    }
+    let check_fw = v.steps.iter().any(|s| s.kind == StepKind::Firm);
+    let check_ip = v.steps.iter().any(|s| s.kind == StepKind::Pers);
+    let green = st
+        .device_verdicts(port)
+        .is_some_and(|vd| crate::auto::unmet_checks(&vd, check_fw, check_ip).is_empty());
+    if green {
+        logger::info(port, "Passed: all checks green");
+        tracker.device(port, true, |d| d.verified = true);
     }
 }
 

@@ -21,7 +21,11 @@
   const passed = $derived(
     run?.auto
       ? run.devices.reduce((n, d) => n + d.unitsPassed, 0)
-      : (run?.devices.filter((d) => d.ok === true).length ?? 0),
+      : (run?.devices.filter((d) => d.ok === true && d.verified).length ?? 0),
+  );
+  // Normal runs: staged OK, not all green yet.
+  const awaiting = $derived(
+    run && !run.auto ? run.devices.filter((d) => d.ok === true && !d.verified).length : 0,
   );
   const failed = $derived(
     run?.auto
@@ -78,7 +82,9 @@
           Staging {pct.toFixed(1)}% · {bytes(run.sent)} / {bytes(run.total)}
         {:else}
           <i class="codicon codicon-check-all"></i>
-          {run.auto ? 'Auto' : 'Run'} #{run.id}: {passed} passed{failed ? `, ${failed} failed` : ''}
+          {run.auto ? 'Auto' : 'Run'} #{run.id}: {passed} passed{awaiting
+            ? `, ${awaiting} awaiting connection`
+            : ''}{failed ? `, ${failed} failed` : ''}
         {/if}
       </button>
       <span class="item static" title="Elapsed">

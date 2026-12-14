@@ -48,6 +48,15 @@ pub const TRACKER_SETTLE: Duration = Duration::from_millis(250);
 /// the first check-in. Boot output has gaps of 6–7 s, longer than the default
 /// silence period, so silence alone would check in mid-boot.
 pub const AUTO_MIN_BOOT: Duration = Duration::from_secs(10);
+/// Auto stage: check in this long after a ready line (`Starting Main Loop`,
+/// `Debug on PORTA`). Units answer ESC straight after it (dev logs); the
+/// margin lets the line's neighbours arrive first.
+pub const AUTO_READY_GRACE: Duration = Duration::from_millis(500);
+/// Auto stage: a finished unit that stops answering may be asleep (battery
+/// units sleep a minute after the last key; the check-in's ESC wakes them
+/// a few seconds later). Watch this long for it to wake before
+/// calling it removed.
+pub const AUTO_WAKE_WAIT: Duration = Duration::from_secs(9);
 /// Auto stage check-in: how long to wait for the status screen to show an IMEI.
 pub const AUTO_STATUS_WAIT: Duration = Duration::from_secs(3);
 /// Auto stage: how often each slot looks at its port.

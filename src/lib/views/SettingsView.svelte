@@ -5,7 +5,7 @@
   import { api } from '$lib/api';
   import { notifyError } from '$lib/state/notify.svelte';
   import { app, isRunning } from '$lib/state/app.svelte';
-  import type { SimBehaviour, SimDevice, SimModel, Theme, ViewMode } from '$lib/types';
+  import type { SimBehaviour, SimDevice, SimModel, SimSpeed, Theme, ViewMode } from '$lib/types';
   import { MARATHON_CREDIT, THEMES, type ThemeInfo } from '$lib/themes';
   import { ui } from '$lib/state/ui.svelte';
 
@@ -27,6 +27,8 @@
   const MAX_SIMS = 16; // sim::MAX_DEVICES
   const SIM_MODELS: { value: SimModel; label: string }[] = [
     { value: 'sg14', label: 'SG14' },
+    { value: 'ml12', label: 'ML12' },
+    { value: 'sg301', label: 'SG301S' },
     { value: 'ml30', label: 'ML30 (MTU4)' },
   ];
   const SIM_BEHAVIOURS: { value: SimBehaviour; label: string }[] = [
@@ -35,6 +37,7 @@
     { value: 'unresponsive', label: 'Unresponsive (low voltage)' },
     { value: 'noServer', label: 'Never connects to server' },
     { value: 'noGps', label: 'Never gets GPS' },
+    { value: 'onBattery', label: 'On battery (sleeps)' },
   ];
   const connectedPorts = $derived(new Set(app.devices.map((d) => d.port)));
   const editSim = (id: number, p: Partial<SimDevice>) =>
@@ -137,12 +140,32 @@
         </div>
       </div>
     </label>
+    {#if s.simulatorEnabled}
+    <div class="setting">
+      <div class="name">Simulator speed</div>
+      <div class="desc muted">
+        <strong>Realistic</strong> copies real units: transfers at wire speed, 16–30 s firmware
+        installs, a boot log after every reset, and a network that takes up to a minute to
+        connect. <strong>Fast</strong> runs every wait at 1/5 of that. Applies the next time a
+        port connects.
+      </div>
+      <select
+        class="input"
+        value={s.simulatorSpeed}
+        disabled={running}
+        onchange={(e) =>
+          api.updateSettings({ simulatorSpeed: e.currentTarget.value as SimSpeed })}
+      >
+        <option value="realistic">Realistic</option>
+        <option value="fast">Fast</option>
+      </select>
+    </div>
     <div class="setting">
       <div class="name">Simulated devices</div>
       <div class="desc muted">
         One row per <code>SIMn</code> port. Changes apply the next time that port connects.
       </div>
-      <div class="sims" class:off={!s.simulatorEnabled}>
+      <div class="sims">
         {#each s.simulatedDevices as d (d.id)}
           <div class="sim">
             <span class="sim-port mono">{`SIM${d.id}`}</span>
@@ -213,6 +236,7 @@
         <span class="muted small-note">{s.simulatedDevices.length} / {MAX_SIMS}</span>
       </div>
     </div>
+    {/if}
   </section>
   <section>
     <h2>Auto stage</h2>
@@ -375,8 +399,9 @@
     <div class="setting">
       <div class="name">Tracker CSV</div>
       <div class="desc muted">
-        Where the tracker log is written. Default is the app data folder; choose a fixed path if
-        other tools read the file.
+        Where the tracker log is written. By default it sits beside the log in
+        <code>C:\ProgramData\Multi-Stager\logs</code>, shared by every Windows user on this PC;
+        choose a fixed path if other tools read the file.
       </div>
       <div class="pathrow">
         <code class="selectable">{app.trackerPath}</code>
@@ -386,6 +411,8 @@
         {#if s.trackerPath}
           <button class="btn secondary small" onclick={() => api.resetTrackerLocation()}>Use default</button>
         {/if}
+        <button class="btn secondary small" onclick={() => api.openPath('tracker')}>Open file</button>
+        <button class="btn secondary small" onclick={() => api.revealPath('tracker')}>Show in folder</button>
       </div>
     </div>
     <div class="setting">
@@ -406,7 +433,7 @@
     </div>
     <div class="setting">
       <div class="name">Data folder</div>
-      <div class="desc muted">Settings and the default tracker CSV (per Windows user).</div>
+      <div class="desc muted">Settings (per Windows user).</div>
       <div class="pathrow"><code class="selectable">{app.dataDir}</code></div>
       <div class="row">
         <button class="btn secondary small" onclick={() => api.openPath('data')}>Open folder</button>
@@ -501,9 +528,6 @@
     border: 1px solid var(--border);
     border-radius: 4px;
     max-width: 720px;
-  }
-  .sims.off {
-    opacity: 0.6;
   }
   .sim {
     display: flex;

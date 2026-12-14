@@ -42,6 +42,7 @@ pub fn refresh_ports(st: State<'_, AppState>) -> Res<Vec<PortInfo>> {
     let sims = {
         let s = st.settings.lock().unwrap();
         crate::serial::sim::configure(&s.simulated_devices);
+        crate::serial::sim::set_speed(s.simulator_speed);
         s.active_sim_devices().to_vec()
     };
     let list = ports::list(&sims)?;
@@ -287,6 +288,7 @@ pub struct SettingsPatch {
     pub post_staging: Option<Vec<CommandId>>,
     pub after_run_screen: Option<AfterRunScreen>,
     pub simulator_enabled: Option<bool>,
+    pub simulator_speed: Option<crate::serial::sim::SimSpeed>,
     pub dev_log: Option<bool>,
     pub power_supply: Option<bool>,
     pub auto_stage: Option<bool>,
@@ -295,7 +297,7 @@ pub struct SettingsPatch {
 
 #[tauri::command]
 pub fn update_settings(st: State<'_, AppState>, patch: SettingsPatch) -> Res<()> {
-    let sim_changed = patch.simulator_enabled.is_some();
+    let sim_changed = patch.simulator_enabled.is_some() || patch.simulator_speed.is_some();
     if patch.erase_before_firm_or_pers.is_some() || patch.post_staging.is_some() {
         ensure_no_run(&st)?;
     }
@@ -360,6 +362,9 @@ pub fn update_settings(st: State<'_, AppState>, patch: SettingsPatch) -> Res<()>
         }
         if let Some(v) = patch.simulator_enabled {
             s.simulator_enabled = v
+        }
+        if let Some(v) = patch.simulator_speed {
+            s.simulator_speed = v
         }
         if !s.simulator_enabled {
             s.selected_ports

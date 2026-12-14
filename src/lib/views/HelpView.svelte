@@ -32,7 +32,26 @@
 {#if ui.helpTab === 'guide'}
 <article class="body selectable">
   <h1>Multi-Stager <span class="muted">v{app.version}</span></h1>
-  <p>Stage several ML telematics units at once over serial (115200 8N1, XMODEM-1K).</p>
+  <p>Stage several ML units at once over serial (115200 8N1, XMODEM-1K).</p>
+
+  <h2>Tips</h2>
+  <ul>
+    <li>
+      Click the <i class="codicon codicon-copy inline-icon"></i> copy icon next to the IMEI to copy it
+      (double-clicking no longer works).
+    </li>
+    <li>You can change which screen a device returns to after staging — see Setup.</li>
+    <li>
+      COM ports and staging steps (everything) are remembered between sessions —
+      <b>make sure to check these.</b>
+    </li>
+    <li>There are other styles in Settings.</li>
+    <li>You can switch the device view between split view and tab view.</li>
+    <li>
+      Click into a device screen to send keyboard input. By default it broadcasts to all devices;
+      turn Broadcast off to send only to the device you click on.
+    </li>
+  </ul>
 
   <h2>Workflow</h2>
   <ol>
@@ -56,6 +75,13 @@
       Bluetooth name, Erase Reports, Erase DataStore, Erase Debugs.
     </li>
     <li>
+      Each unit's result: <span class="v-fail">red</span> if staging failed,
+      <span class="v-warn">Staged: awaiting connection</span> (orange) while FW, server IP, server
+      connection and GPS are not all green yet (FW and server IP only when those steps were
+      staged), then <span class="v-pass">Passed</span> once they are. Readings from before staging
+      don't count.
+    </li>
+    <li>
       After the run the <b>Production Test Screen</b> (<code>ESC f</code>) is opened on every unit and
       its IMEI, ICCID, server and GPS state are recorded in the <b>Tracker</b>. Setup lets you pick
       the Status screen, System Info, or no screen instead.
@@ -64,9 +90,12 @@
 
   <h2>Auto stage</h2>
   <p>
-    For a bench where each slot has its own USB-serial adapter. Turn it on in
-    <b>Settings → Dev → Enable auto stage</b>, connect the ports, then press <b>Devices → Auto</b>.
-    From then on you only swap units: each slot stages every new unit by itself, on its own
+    <span class="v-fail"><i class="codicon codicon-warning inline-icon"></i> <b>Warning:</b></span> connecting devices with live power risks damaging or locking up units —
+    <b>especially SG14s!</b>
+  </p>
+  <p>
+    To enable: <b>Settings → Dev → Enable auto stage</b>, connect the ports, then press
+    <b>Devices → Auto</b>. From then on you only swap units: each slot stages every new unit by itself, on its own
     timeline, with the steps that were set when you pressed Auto.
   </p>
   <ul>
@@ -79,16 +108,12 @@
       A finished unit shows <span class="v-warn">Staged: awaiting connection</span> until FW, server
       IP, server connection and GPS are all green (FW and server IP only when those steps are
       staged), then <span class="v-pass">Passed: swap unit</span>. If staging didn't work it shows
-      <span class="v-fail">Failed: staging unsuccessful</span>. Only green units count as passed; a
-      unit pulled before going all green is counted separately in orange. The after-run screen and
-      tracker row
-      work as in a normal run. When the slot goes quiet (the unit was pulled) it goes back to
-      waiting.
+      <span class="v-fail">Failed: staging unsuccessful</span>. When the slot goes quiet (the unit
+      was pulled) it goes back to waiting.
     </li>
     <li>
       A unit that fails is retried once automatically. If it fails again, the card shows
-      <b>Failed</b> with a <b>Retry</b> button. A unit is never staged twice in a row unless you
-      press Retry.
+      <b>Failed</b> with a <b>Retry</b> button.
     </li>
     <li>
       <b>No IMEI: check unit</b>: the unit answered but its status screen shows no IMEI, so it is not
@@ -103,30 +128,12 @@
     </li>
   </ul>
 
-  <h2>What a run does per unit</h2>
-  <ul>
-    <li>
-      Before the first Firmware or Personality step, config is erased once (<code>ESC 9 h y</code>)
-      — firmware and an old config can be incompatible and lock the unit up. Certificate/BLE-only
-      runs don't erase. (Setup has a switch for this.)
-    </li>
-    <li>
-      Each file: alive check → <code>ESC 6</code> (Download) → XMODEM-1K → wait for the unit to
-      install (<code>Hello</code> / <code>Debug on PORTA</code>; ML30 3.17 units are confirmed with
-      <code>Ctrl X</code> automatically) → wait until the unit answers again.
-    </li>
-    <li>
-      Progress is exact (bytes acknowledged). Expect a pause near the end of each firmware step while
-      the unit writes flash (10–20 s).
-    </li>
-  </ul>
-
   <h2>Colours on device cards</h2>
   <table class="grid narrow">
     <tbody>
       <tr><td>FW</td><td>green if it equals the version in the firmware <i>file name</i> (only when the Firmware step is enabled)</td></tr>
       <tr><td>SRVR IP</td><td>green if it is a <code>HostIP</code>/<code>DVRHostIP</code> of the selected personality (only when the Personality step is enabled)</td></tr>
-      <tr><td>Server</td><td><span class="v-pass">Connected</span> / <span class="v-fail">anything else</span></td></tr>
+      <tr><td>Server</td><td><span class="v-pass">Connected</span> / <span class="v-fail">Not Connected</span></td></tr>
       <tr><td>GPRS</td><td><span class="v-pass">Connected</span> / <span class="v-warn">Trying</span> / <span class="v-neutral">other</span></td></tr>
       <tr><td>GPS</td><td><span class="v-pass">TRUE</span> / <span class="v-fail">FALSE</span></td></tr>
       <tr><td>BT name</td><td><span class="v-pass">last 6 digits match the IMEI's last 6</span> / <span class="v-fail">mismatch</span> — fix with Maintenance → Reset Bluetooth Name</td></tr>
@@ -141,19 +148,7 @@
   <ul>
     <li>Click a terminal and type. By default keys go to <b>every</b> device (Broadcast, status bar).</li>
     <li>Esc → main menu, Enter, Tab, Backspace, Delete, Ctrl+A…Z are passed through. Arrow keys are not sent.</li>
-    <li>Select text and press Ctrl+C to copy; Ctrl+V pastes into the device.</li>
     <li>Devices that are staging ignore typed input (Esc would cancel an ML30 install).</li>
-  </ul>
-
-  <h2>Tips</h2>
-  <ul>
-    <li><i>Port in use by another application</i>: close Tera Term / PuTTY on that port.</li>
-    <li>Everything (steps, files, order, theme, selected ports) is remembered between sessions.</li>
-    <li>No hardware? Settings → Dev → Simulator adds <code>SIM</code> ports.</li>
-    <li>
-      Change the look in Settings → Appearance. The Runner Terminal themes are heavily inspired by
-      Bungie's <i>Marathon</i> and are not an original design.
-    </li>
   </ul>
 </article>
 {:else}
@@ -229,6 +224,9 @@
   }
   li {
     margin: 4px 0;
+  }
+  .inline-icon {
+    vertical-align: text-bottom;
   }
   .narrow td:first-child {
     font-weight: 600;

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::parsing::{firmware, personality};
 use crate::power::PowerConfig;
 use crate::protocol::commands::{self, CommandId};
-use crate::serial::sim::{self, SimDevice};
+use crate::serial::sim::{self, SimDevice, SimSpeed};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -119,10 +119,12 @@ pub struct Settings {
     pub simulator_enabled: bool,
     /// Settings → Dev: one entry per `SIMn` port.
     pub simulated_devices: Vec<SimDevice>,
+    /// Settings → Dev: real-unit timings, or everything × 0.2.
+    pub simulator_speed: SimSpeed,
     /// Pre-1.2 settings stored only a count; read once to build the list.
     #[serde(rename = "simulatorCount", skip_serializing)]
     pub legacy_simulator_count: Option<u8>,
-    /// Custom tracker CSV path; `None` = `<app data>/tracker_log.csv`.
+    /// Custom tracker CSV path; `None` = `tracker_log.csv` in the shared log folder (ProgramData).
     pub tracker_path: Option<String>,
     /// Custom log folder; `None` = the shared default (ProgramData).
     pub log_dir: Option<String>,
@@ -178,6 +180,7 @@ impl Default for Settings {
             after_run_screen: AfterRunScreen::ProductionTest,
             simulator_enabled: false,
             simulated_devices: sim::default_devices(4),
+            simulator_speed: SimSpeed::Realistic,
             legacy_simulator_count: None,
             tracker_path: None,
             log_dir: None,
@@ -373,10 +376,11 @@ impl Settings {
         id
     }
 
-    pub fn tracker_file(&self, data_dir: &Path) -> PathBuf {
+    /// Tracker CSV: the custom path if set, else `tracker_log.csv` in `default_dir`.
+    pub fn tracker_file(&self, default_dir: &Path) -> PathBuf {
         match &self.tracker_path {
             Some(p) if !p.trim().is_empty() => PathBuf::from(p),
-            _ => data_dir.join("tracker_log.csv"),
+            _ => default_dir.join(crate::tracker::FILE_NAME),
         }
     }
 

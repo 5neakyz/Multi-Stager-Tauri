@@ -408,6 +408,33 @@ mod tests {
         devices.close_all();
     }
 
+    /// Log-derived sequences the app has to sit through: the ML12 double boot
+    /// (deaf while `PI: Replacing..`) and a unit asleep on battery.
+    #[test]
+    fn stages_ml12_and_sleeping_sg301() {
+        use crate::serial::sim::{self, SimBehaviour, SimDevice, SimModel};
+        for (id, model, behaviour) in [
+            (93, SimModel::Ml12, SimBehaviour::Normal),
+            (94, SimModel::Sg301, SimBehaviour::OnBattery),
+        ] {
+            sim::add_for_test(SimDevice {
+                id,
+                model,
+                behaviour,
+                imei: format!("3512345600{id:04}0"),
+            });
+            let port = format!("SIM{id}");
+            let dir = tempfile::tempdir().unwrap();
+            let plan = plan_with(dir.path());
+            let devices = DeviceManager::default();
+            let h = devices.open(&port, Arc::new(Null)).unwrap();
+            let run = run_tracker(&port);
+            let out = stage_device(&h, &plan, &Arc::new(AtomicBool::new(false)), &run);
+            assert!(out.ok, "{port}: {out:?}");
+            devices.close_all();
+        }
+    }
+
     #[test]
     fn unresponsive_unit_fails_fast_and_cancel_works() {
         let dir = tempfile::tempdir().unwrap();

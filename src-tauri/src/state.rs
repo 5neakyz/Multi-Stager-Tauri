@@ -35,6 +35,9 @@ pub struct AppState {
     pub data_dir: PathBuf,
     /// Shared log folder used when no custom one is set.
     pub default_log_dir: PathBuf,
+    /// Folder of the tracker CSV when no custom path is set: the shared log
+    /// folder, or the data folder if that can't be created.
+    default_tracker_dir: PathBuf,
     settings_path: PathBuf,
     pub settings: Mutex<Settings>,
     pub ports: Mutex<Vec<PortInfo>>,
@@ -90,11 +93,21 @@ impl AppState {
     pub fn new(app: AppHandle, data_dir: PathBuf, default_log_dir: PathBuf) -> Self {
         let settings_path = data_dir.join("settings.json");
         let settings = Settings::load(&settings_path);
-        let tracker = Tracker::new(settings.tracker_file(&data_dir));
+        // The tracker sits beside the log in the shared ProgramData folder.
+        let default_tracker_dir = if crate::prepare_log_dir(&default_log_dir) {
+            default_log_dir.clone()
+        } else {
+            data_dir.clone()
+        };
+        if settings.tracker_path.is_none() && default_tracker_dir != data_dir {
+            tracker::migrate(&data_dir, &default_tracker_dir);
+        }
+        let tracker = Tracker::new(settings.tracker_file(&default_tracker_dir));
         let s = Self {
             app,
             data_dir,
             default_log_dir,
+            default_tracker_dir,
             settings_path,
             settings: Mutex::new(settings),
             ports: Mutex::new(Vec::new()),
@@ -327,7 +340,7 @@ impl AppState {
     // ---- tracker --------------------------------------------------------------
 
     pub fn tracker_path_changed(&self) -> Result<(), String> {
-        let path = self.settings.lock().unwrap().tracker_file(&self.data_dir);
+        let path = self.settings.lock().unwrap().tracker_file(&self.default_tracker_dir);
         self.tracker.set_path(path)?;
         self.last_tracked.lock().unwrap().clear();
         self.emit_tracker();
@@ -411,8 +424,10 @@ impl DeviceEvents for AppEvents {
         let _ = self.app.emit(events::TERMINAL_DATA, chunk);
     }
 
-    fn fields_changed(&self, _port: &str) {
-        self.app.state::<AppState>().emit_devices();
+    fn fields_changed(&self, port: &str) {
+        let st = self.app.state::<AppState>();
+        st.emit_devices();
+        crate::run::verify_pass(&st, port);
     }
 
     fn screen_settled(&self, port: &str, fields: &ScreenFields) {

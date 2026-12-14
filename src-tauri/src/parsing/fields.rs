@@ -10,6 +10,10 @@
 //! * `family` (SG14 / MTU4 / ML30…) is read from the `<family> Time` banner.
 //! * `bt_name` (`BT name : SG14-221780`, Status screen) is new — Python
 //!   ignored it. Its digits are checked against the IMEI in `verdicts`.
+//!   Only text on the same line counts: right after boot the field is blank
+//!   and the next line starts `GPS err`. A blank or missing BT name falls back
+//!   to `BLE name`.
+//! * The family banner may end in one letter.
 
 use std::sync::LazyLock;
 
@@ -55,8 +59,10 @@ re!(
     STATUS_VER,
     r"(?im)^[ \t]*Ver\s*[:：]\s*([0-9]+(?:\.[0-9]+)+)"
 );
-re!(FAMILY, r"(?m)^[ \t]*([A-Z]{2,4}[0-9]{1,3})\s+Time\b");
-re!(BT_NAME, r"(?i)\bBT\s+name\s*[:：]\s*(\S+)");
+re!(FAMILY, r"(?m)^[ \t]*([A-Z]{2,4}[0-9]{1,3}[A-Z]?)\s+Time\b");
+// `[ \t]*`, not `\s*`: a blank name must not take the next line's first word.
+re!(BT_NAME, r"(?i)\bBT[ \t]+name[ \t]*[:：][ \t]*(\S+)");
+re!(BLE_NAME, r"(?i)\bBLE[ \t]+name[ \t]*[:：][ \t]*(\S+)");
 re!(WS, r"\s+");
 
 fn norm(s: &str) -> String {
@@ -79,7 +85,7 @@ pub fn parse(text: &str) -> ScreenFields {
         gps: GPS.captures(text).map(|c| c[1].to_uppercase()),
         fw_version: cap1(&FW_VERSION).or_else(|| cap1(&STATUS_VER)),
         family: cap1(&FAMILY),
-        bt_name: cap1(&BT_NAME),
+        bt_name: cap1(&BT_NAME).or_else(|| cap1(&BLE_NAME)),
     }
 }
 
@@ -166,6 +172,42 @@ SRVR: 192.0.2.1 Not  Connected\nGPRS: Trying\nGPS Fix: FALSE\nFW Version: 3.90.2
         assert_eq!(f.gprs.as_deref(), Some("Trying"));
         assert_eq!(f.gps.as_deref(), Some("FALSE"));
         assert_eq!(f.fw_version.as_deref(), Some("3.90.2"));
+    }
+
+    /// ML12 status screen just after boot (dev log, tabs as the unit sends
+    /// them): BT name, IP, IMSI and ICCID are still blank.
+    const ML12_BOOTING: &str = "ML12 Time\t:14/12/26,09:39:30\tUptime: 00.00:00:02\n\
+IMEI\t\t:358244082207566\tGemalto PLS62W: Ant: 0 0\n\n\
+Ver\t\t:26.12.0\tcrc 0x7d40 size:684064\nSig Q\t\t:255 = 0 Percent\n\
+GPRS\t\t:Trying\nIP\t\t:\nIMSI\t\t:\nICCID\t\t:\n\
+SRVR\t\t:172.17.168.157\t\tNot Connected\t5432\n\
+GPSFix\t\t:FALSE FC 0\tCh1 'Camera'\t:Low      (DPD)\n\
+GPS AvCNO\t:0.00\t\tBT name\t\t:\nGPS err (HDOP)\t:\n";
+
+    #[test]
+    fn blank_fields_stay_blank() {
+        let f = parse(ML12_BOOTING);
+        assert_eq!(f.family.as_deref(), Some("ML12"));
+        assert_eq!(f.bt_name, None, "was `GPS`, from the next line");
+        assert_eq!(f.iccid, None);
+        assert_eq!(f.gprs.as_deref(), Some("Trying"));
+        // SG14 layout: own `BT name` row, then a blank `BLE name`.
+        let sg14 = "SG14 Time\t:14/12/26,12:38:49\tUptime: 00.00:00:02\n\
+BT name\t\t:\nGPS err (HDOP)\t:\nBLEVer\t\t:1.0.3\t\tBLE name\t:\n\nCurrent Bearer\t:GSM\n";
+        assert_eq!(parse(sg14).bt_name, None);
+    }
+
+    #[test]
+    fn sg301s_family_and_ble_name() {
+        let text = "SG301S Time\t:14/12/26,07:34:07\tUptime: 00.00:00:03\n\
+IMEI\t\t:868531066846960\tQuectel EG91x:\n\
+Ver\t\t:26.9.3.3F\tcrc 0xdd41 size:724992\n\
+GPS err (HDOP)\t:\n\
+BLEVer\t\t:1.2.2\t\tBLE name\t:LE-SG301S-846960\n";
+        let f = parse(text);
+        assert_eq!(f.family.as_deref(), Some("SG301S"));
+        assert_eq!(f.bt_name.as_deref(), Some("LE-SG301S-846960"));
+        assert_eq!(f.fw_version.as_deref(), Some("26.9.3.3"));
     }
 
     #[test]

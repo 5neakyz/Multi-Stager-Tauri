@@ -15,8 +15,7 @@ Modern, chosen in Settings → Appearance.
   `npm run app-version -- patch|minor|major`, notes in [CHANGELOG.md](CHANGELOG.md))
 - **No hardware:** Settings → Dev → Simulator
 
-Implementation documentation: [docs/](docs/README.md). Theme design notes:
-[docs/design.md](docs/design.md).
+To-do list: [ToDo.md](ToDo.md).
 
 ## Theme credit
 

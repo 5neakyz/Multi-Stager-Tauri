@@ -12,8 +12,16 @@ export type Theme =
   | 'invertedrunner'
   | 'pinkrunner';
 export type ViewMode = 'grid' | 'tabs';
-export type SimModel = 'sg14' | 'ml30';
-export type SimBehaviour = 'normal' | 'needsCtrlX' | 'unresponsive' | 'noServer' | 'noGps';
+export type SimModel = 'sg14' | 'ml12' | 'sg301' | 'ml30';
+export type SimBehaviour =
+  | 'normal'
+  | 'needsCtrlX'
+  | 'unresponsive'
+  | 'noServer'
+  | 'noGps'
+  | 'onBattery';
+/** Simulator timings: real-unit, or every wait × 0.2. */
+export type SimSpeed = 'realistic' | 'fast';
 
 /** One simulated unit (Settings → Dev), served as port `SIM{id}`. */
 export interface SimDevice {
@@ -94,6 +102,7 @@ export interface Settings {
   afterRunScreen: AfterRunScreen;
   simulatorEnabled: boolean;
   simulatedDevices: SimDevice[];
+  simulatorSpeed: SimSpeed;
   trackerPath: string | null;
   /** Custom log folder; null = shared default (ProgramData). */
   logDir: string | null;
@@ -154,6 +163,7 @@ export type SettingsPatch = Partial<
     | 'postStaging'
     | 'afterRunScreen'
     | 'simulatorEnabled'
+    | 'simulatorSpeed'
     | 'devLog'
     | 'powerSupply'
     | 'autoStage'
@@ -229,7 +239,8 @@ export interface RunDevice {
   slot: SlotState | null;
   /** Auto sessions: IMEI of the unit in the slot. */
   imei: string | null;
-  /** Auto sessions: staged OK and all checks (FW, server IP, server, GPS) went green. */
+  /** Staged OK and all checks (FW, server IP, server, GPS) went green: Passed.
+   *  Normal runs and auto sessions. */
   verified: boolean;
   /** Auto sessions, units in this slot: passed (all green), failed staging,
    *  staged but left without ever going all green. */

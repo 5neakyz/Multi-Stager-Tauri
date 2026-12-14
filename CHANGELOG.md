@@ -11,6 +11,67 @@ turns them into a dated release section. This file is also shown in the app
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-14
+
+### Added
+- Two new simulated device types in Settings → Dev, **ML12** and **SG301S**,
+  each with its real menus, status screen, boot output and timings.
+- New simulated behaviour **On battery (sleeps)**: the unit is asleep when the
+  port opens and wakes a few seconds after the first key. After 33 s without
+  keys its GPRS shows Disabled, and after a minute it goes back to sleep.
+- **Simulator speed** setting in Settings → Dev: **Realistic** (default) or
+  **Fast** (every wait at 1/5).
+- Settings → Files → Tracker CSV has **Open file** and **Show in folder**
+  buttons, like the log file.
+
+### Changed
+- Settings → Dev shows **Simulator speed** and the **Simulated devices** list
+  only while **Enable simulated units** is ticked.
+- The Help guide is rewritten: tips now come first, and auto stage carries a
+  warning about connecting units with live power (especially SG14s). The
+  "What a run does per unit" section is removed.
+- The tracker CSV is now kept beside the log in
+  `C:\ProgramData\Multi-Stager\logs`, so every Windows user on the PC
+  shares one tracker. An existing tracker (and its archives) in the old app
+  data folder is moved there on the first launch. A custom tracker location
+  set in Settings is not affected. The app data folder now only holds
+  settings.
+- A normal run now shows each unit's result the same way as auto stage:
+  **red** if staging failed, **orange "Staged: awaiting connection"** once
+  it staged OK, and **green "Passed"** only when FW, server IP, server
+  connection and GPS are all green (FW and server IP only when those steps
+  were staged). Hover the orange result to see what it is still waiting for.
+  Readings from before staging no longer count, and the status bar shows
+  how many units are still awaiting connection.
+- Disconnecting a port clears its result from the last run, so units
+  connected there next start grey instead of showing the old red, orange or
+  green. When every port of the run is disconnected the run summary in the
+  status bar is cleared too.
+- Auto stage finds a freshly plugged-in unit much sooner. Units print
+  `Starting Main Loop` (or `Debug on PORTA` on SG301S) as soon as they start
+  answering. The slot now checks in half a second after that line, instead of
+  waiting for the boot output to go quiet, which took 11–47 s on an SG14.
+  Units that don't print it are still found the old way.
+- Auto stage no longer counts a finished unit as removed when it has only gone
+  to sleep (battery units sleep a minute after the last key). It waits a few
+  seconds for the unit to wake and answer before deciding.
+- Simulated units now behave like the real units in recorded logs:
+  - Firmware installs take as long as on hardware: SG14 18 s, SG301S 16 s. An
+    ML12 reboots, replaces its firmware for about 28 s, then boots twice.
+  - Every reboot prints the family's boot log, and the unit ignores keys until
+    it has finished booting.
+  - The network takes 12–60 s to connect after a boot. IP, ICCID and BT name
+    stay blank until known.
+  - Transfers run at real serial speed (about 90 ms per 1 KB block).
+  - Personality, certificate, erase and reset screens print the same text as
+    real units. A certificate push fills in the Root Key Hash.
+
+### Fixed
+- A blank **BT name** on the status screen (as for the first 15–20 s after a
+  boot) was read as "GPS", and the card showed a red BT verdict for it.
+- SG301S units: the family was not read from the status screen, and their BLE
+  name was not checked against the IMEI.
+
 ## [1.4.0] - 2026-12-13
 
 ### Added

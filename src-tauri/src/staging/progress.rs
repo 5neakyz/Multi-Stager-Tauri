@@ -79,8 +79,9 @@ pub struct RunDevice {
     pub slot: Option<SlotState>,
     /// Auto sessions: IMEI of the unit in the slot.
     pub imei: Option<String>,
-    /// Auto sessions: the unit staged OK and its checks (FW, server IP,
-    /// server connected, GPS) have all been green: Passed.
+    /// The unit staged OK and its checks (FW, server IP, server connected,
+    /// GPS) have all been green: Passed. Until then: awaiting connection.
+    /// Set by `auto::slot_loop` in auto sessions, `run::verify_pass` otherwise.
     pub verified: bool,
     /// Auto sessions, units in this slot: passed (staged and all green),
     /// failed staging, and staged but never all green before they left.
