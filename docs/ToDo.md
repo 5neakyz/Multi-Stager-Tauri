@@ -1,6 +1,14 @@
 # To do (NOT NOT DO ANYTHING UNLESS EXPLICITLY ASKED FROM HERE)
 
 check logs work correctly across user accounts
+check log overflow behaviour
+
+impove auto stage - to better detect units - see logs
+change colour of normal run to match auto-stage
+red: failed staging
+organge: staged succesfully; awaiting connection. ( server connection, gps true etc...)
+green: passed
+
 
 custom windows bar
 
