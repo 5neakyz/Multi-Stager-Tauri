@@ -16,6 +16,7 @@ use super::debug_lines::DebugLineMatcher;
 use super::history::ClearHomeFilter;
 use super::{DeviceCmd, DeviceEvents, DeviceShared, ProgressFn};
 use crate::devlog::{self, Kind, ScreenDiffer};
+use crate::parsing::dvr::{self, DvrSnapshot};
 use crate::parsing::fields::{self, ScreenFields};
 use crate::protocol::markers::DOWNLOAD_PROMPT_LOWER;
 use crate::protocol::timing::*;
@@ -43,6 +44,11 @@ pub struct Actor {
     last_change: Instant,
     last_parse: Instant,
     last_fields: ScreenFields,
+    /// Last DVR Commissioning frame reported (full equality, counter included)
+    /// and when: an unchanged frame is re-reported at most once a second, so
+    /// the monitor can tell a live screen from a silent one.
+    last_dvr: Option<DvrSnapshot>,
+    last_dvr_at: Instant,
     /// Dev log: records screen changes only.
     differ: ScreenDiffer,
     /// Spots debug lines for auto stage (`DeviceShared::last_debug_rx`).
@@ -75,6 +81,8 @@ impl Actor {
             last_change: now,
             last_parse: now,
             last_fields: ScreenFields::default(),
+            last_dvr: None,
+            last_dvr_at: now,
             differ: ScreenDiffer::default(),
             debug_lines: DebugLineMatcher::default(),
         }
@@ -231,6 +239,16 @@ impl Actor {
         {
             let text = self.shared.lock().unwrap().screen.text();
             let parsed = fields::parse(&text);
+            // DVR monitor: a complete DVR Commissioning frame (cheap check first).
+            if dvr::is_dvr_frame(&text)
+                && let Some(snap) = dvr::parse(&text)
+                && (self.last_dvr.as_ref() != Some(&snap)
+                    || now.duration_since(self.last_dvr_at) >= DVR_EMIT_INTERVAL)
+            {
+                self.events.dvr_screen(&self.port, &snap, &text);
+                self.last_dvr = Some(snap);
+                self.last_dvr_at = now;
+            }
             let (changed, learned) = {
                 let mut s = self.shared.lock().unwrap();
                 let before = devlog::enabled().then(|| s.fields.clone());

@@ -19,6 +19,12 @@ pub const PATHS: &str = "state://paths";
 pub const DEVLOG: &str = "state://devlog";
 /// `PowerView` whenever the bench power supply state changes.
 pub const POWER: &str = "state://power";
+/// `DvrView[]` whenever the DVR monitor's state changes (≤1/s per port).
+pub const DVR: &str = "state://dvr";
+/// `DvrChange`: new change lines from the DVR monitor.
+pub const DVR_CHANGE: &str = "dvr://change";
+/// Port name (or null = all): the DVR view's change lines were cleared.
+pub const DVR_CLEARED: &str = "dvr://cleared";
 
 pub const TERMINAL_DATA: &str = "terminal://data";
 pub const TERMINAL_CLEARED: &str = "terminal://cleared";

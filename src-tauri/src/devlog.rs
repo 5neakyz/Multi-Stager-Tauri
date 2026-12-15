@@ -450,9 +450,13 @@ impl ScreenDiffer {
     }
 }
 
-/// Dates (`12/12/26`) and times / uptimes (`08:42:11`, `123:04:05`).
+/// Dates (`12/12/26`), times / uptimes (`08:42:11`, `123:04:05`) and the DVR
+/// screen's `DVR Last Server Connection  88s` counter.
 static CLOCK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}\b|\b\d{1,5}:\d{2}(:\d{2})?(\.\d+)?\b").unwrap()
+    Regex::new(
+        r"\b\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}\b|\b\d{1,5}:\d{2}(:\d{2})?(\.\d+)?\b|Last Server Connection:?\s+\d+\s*s\b",
+    )
+    .unwrap()
 });
 
 /// True when the screens differ only in dates, times and uptimes (the live
@@ -586,6 +590,22 @@ mod tests {
     }
 
     #[test]
+    fn dvr_counter_redraws_are_not_recorded() {
+        let frame = |secs: u32| {
+            let text = include_str!("../tests/fixtures/dvr_standard.txt")
+                .replace("88s", &format!("{secs}s"))
+                .replace('\n', "\r\n");
+            format!("\x1b[2J{text}").into_bytes()
+        };
+        let mut d = ScreenDiffer::default();
+        d.feed(&frame(88), true);
+        assert_eq!(d.feed(&frame(89), true).len(), 1, "first frame recorded");
+        for secs in 90..95 {
+            assert!(d.feed(&frame(secs), true).is_empty(), "counter tick at {secs}s");
+        }
+    }
+
+    #[test]
     fn clock_only_changes_wait_for_a_real_change() {
         let mut d = ScreenDiffer::default();
         d.feed(STATUS_A, true);
@@ -615,6 +635,15 @@ mod tests {
             &l("Uptime: 100:00:00")
         ));
         assert!(!only_clock_changed(&l("Num Sats :0"), &l("Num Sats :4")));
+        // Two consecutive DVR screen frames: only the counter ticks.
+        assert!(only_clock_changed(
+            &l("DVR Last Server Connection  88s"),
+            &l("DVR Last Server Connection  89s")
+        ));
+        assert!(!only_clock_changed(
+            &l("Fault Code   200    (One or more cameras in fault)"),
+            &l("Fault Code   0      (No fault)")
+        ));
         assert!(!only_clock_changed(
             &l("Power :On (24.79v)"),
             &l("Power :On (24.80v)")

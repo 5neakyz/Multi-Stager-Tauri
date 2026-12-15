@@ -11,6 +11,48 @@ turns them into a dated release section. This file is also shown in the app
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-15
+
+### Added
+- **Bench dashboard** layout in the Devices view, next to split and tab view
+  (dashboard button in the toolbar). Each slot gets one large tile: its name
+  and how long it has been in its current status, then the unit's IMEI and
+  ICCID (each with a copy button), then FW version, server IP, server
+  connection, GPRS, GPS and BT name with their check colours, and at the
+  bottom a big status colour and text (Passed, Failed, Staging, Waiting for
+  unit…) with, in auto stage, the slot's passed / unverified / failed unit
+  counts. It can be read from across the bench. The **Terminal** button at
+  the bottom right of a tile opens that slot's terminal.
+- **DVR monitor** (Settings → Dev → Enable DVR monitor), for testing DVR
+  firmware. The new **DVR Monitor** view opens a unit's DVR Commissioning
+  screen (`ESC 9 e o`) and watches it: DVR status, battery, fault code (with
+  its meaning) and the eight camera slots as green / red / grey tiles, or
+  "No DVR connected". Every change is listed on the unit's card and written
+  to a CSV and a log per session in the `dvr` folder next to the normal log.
+  With the Power Supply cycling, each power-on is marked in the files and
+  checked: within 10 minutes the DVR must be connected, show fault 0 and have
+  every camera at STATUS 03 / ERR 00. A PASS or FAIL line with the reason
+  and the boot timings is written for each cycle. If the screen stops
+  arriving with the power on, the app opens it again by itself. **Capture
+  once** records a single snapshot. The view never sends the DVR screen's own
+  action keys, typing to a monitored unit stops its monitor first, and
+  broadcast typing skips it.
+- Simulated devices have a **DVR** option (fitted, fitted with a camera fault,
+  or not fitted), and every simulated unit now has a DVR Commissioning
+  screen whose cameras come up one by one after a boot.
+- **Show Maintenance**, **Show Tracker** and **Show Logs** (Settings →
+  General → Views) hide or show those views in the activity bar. All are on
+  by default. Hiding a view doesn't stop the work behind it: post-staging
+  steps still run, units are still recorded in the tracker CSV, and the log
+  file is still written.
+
+### Changed
+- The window now has its own **title bar** in the app's theme instead of the
+  standard Windows one. It shows the app name and the open view; drag it to
+  move the window, double-click it to maximise or restore, and use the
+  minimise, maximise and close buttons on the right. Resizing from the window
+  edges and snapping to screen edges work as before.
+
 ## [1.5.0] - 2026-12-14
 
 ### Added

@@ -24,6 +24,7 @@ fn sim_with(id: u32, model: SimModel, behaviour: SimBehaviour) -> SimTransport {
         model,
         behaviour,
         imei: format!("{imei}{}", luhn_check_digit(&imei)),
+        dvr: SimDvr::Fitted,
     });
     let name = format!("SIM{id}");
     let mut sim = SimTransport::new(&name, id);
@@ -324,4 +325,124 @@ fn battery_unit_sleeps_wakes_and_drops_gprs() {
     assert!(matches!(sim.mode, Mode::Asleep { .. }));
     sim.write_all(&[ESC]).unwrap();
     assert!(drain(&mut sim, Duration::from_millis(30)).is_empty());
+}
+
+// ---- DVR Commissioning screen ------------------------------------------------------------
+
+fn sim_with_dvr(id: u32, dvr: SimDvr) -> SimTransport {
+    let imei = format!("35123456{id:06}");
+    add_for_test(SimDevice {
+        id,
+        model: SimModel::Sg14,
+        behaviour: SimBehaviour::Normal,
+        imei: format!("{imei}{}", luhn_check_digit(&imei)),
+        dvr,
+    });
+    SimTransport::new(&format!("SIM{id}"), id)
+}
+
+/// What the app's screen buffer would hold after `out`.
+fn screen_of(out: &str) -> String {
+    let mut buf = crate::device::screen::ScreenBuffer::default();
+    buf.feed(out.as_bytes());
+    buf.text()
+}
+
+#[test]
+fn dvr_screen_opens_with_lowercase_keys_and_redraws() {
+    use crate::parsing::dvr;
+    let mut sim = sim_with_dvr(160, SimDvr::Fitted);
+    sim.write_all(&[ESC, b'9', b'e']).unwrap();
+    assert!(drain(&mut sim, Duration::from_millis(30)).contains("o - DVR Commissioning"));
+    sim.write_all(b"o").unwrap();
+    let out = drain(&mut sim, Duration::from_millis(30));
+    let snap = dvr::parse(&screen_of(&out)).expect("complete DVR frame");
+    // Already up 5 min: the DVR is healthy.
+    assert!(snap.connected());
+    assert_eq!(snap.fault_code(), Some(0));
+    assert_eq!((snap.detected_count(), snap.ok_count()), (4, 4));
+    assert_eq!(snap.status.as_ref().unwrap().code, "A1");
+    let first = snap.last_server_secs.unwrap();
+    // Redraws every second; the counter goes up.
+    let out = drain(&mut sim, Duration::from_millis(1_150));
+    let again = dvr::parse(&screen_of(&out)).expect("redrawn");
+    assert!(again.last_server_secs.unwrap() > first);
+    // ESC leaves it.
+    sim.write_all(&[ESC]).unwrap();
+    let out = drain(&mut sim, Duration::from_millis(1_100));
+    assert!(out.contains("Main Menu"));
+    assert!(!out.contains("DVR Commissioning"), "no redraw after ESC");
+}
+
+#[test]
+fn dvr_screen_ignores_upper_case_keys() {
+    let mut sim = sim_with_dvr(161, SimDvr::Fitted);
+    // (The Device Info menu after `e` names the screen, so look for its last line.)
+    let opened = |out: String| out.contains(crate::parsing::dvr::END_MARKER);
+    sim.write_all(&[ESC, b'9', b'E', b'O']).unwrap();
+    assert!(!opened(drain(&mut sim, Duration::from_millis(30))));
+    sim.write_all(&[ESC, b'9', b'e', b'O']).unwrap();
+    assert!(!opened(drain(&mut sim, Duration::from_millis(30))));
+    sim.write_all(&[ESC, b'9', b'e', b'o']).unwrap();
+    assert!(opened(drain(&mut sim, Duration::from_millis(30))));
+}
+
+#[test]
+fn dvr_frame_matches_the_captured_layout() {
+    let state = profile::DvrSim {
+        connected: true,
+        cameras: [Some(("01", "02")); 4],
+        fault: 200,
+        cameras_on: true,
+        last_server_secs: 88,
+    };
+    let frame = profile::dvr_screen(&state);
+    let captured = include_str!("../../../tests/fixtures/dvr_standard.txt");
+    let ours: Vec<&str> = frame.trim_start_matches("\x1b[2J").split("\r\n").collect();
+    let theirs: Vec<&str> = captured.split('\n').collect();
+    assert_eq!(ours, theirs);
+}
+
+#[test]
+fn dvr_comes_up_after_a_boot() {
+    use crate::parsing::dvr;
+    let mut sim = sim_with_dvr(162, SimDvr::Fitted);
+    sim.boot = Instant::now();
+    assert!(!sim.dvr_state().connected);
+    // × 0.02: Connected at 160 ms, last camera OK at 720 ms.
+    std::thread::sleep(Duration::from_millis(200));
+    let s = sim.dvr_state();
+    assert!(s.connected);
+    assert_eq!(s.fault, 20, "waiting for cameras");
+    std::thread::sleep(Duration::from_millis(250));
+    assert_eq!(sim.dvr_state().fault, 200, "cameras coming up");
+    std::thread::sleep(Duration::from_millis(400));
+    let s = sim.dvr_state();
+    assert_eq!((s.fault, s.cameras_on), (0, true));
+    let snap = dvr::parse(&screen_of(&profile::dvr_screen(&s))).unwrap();
+    assert!(snap.all_detected_ok());
+}
+
+#[test]
+fn dvr_options_fault_and_not_fitted() {
+    use crate::parsing::dvr;
+    let fault = sim_with_dvr(163, SimDvr::CameraFault).dvr_state();
+    let snap = dvr::parse(&screen_of(&profile::dvr_screen(&fault))).unwrap();
+    assert_eq!(snap.fault_code(), Some(200));
+    assert_eq!(snap.cameras[1].status.as_deref(), Some("01"));
+    assert!(!snap.cameras[1].ok());
+
+    let none = sim_with_dvr(164, SimDvr::None).dvr_state();
+    let snap = dvr::parse(&screen_of(&profile::dvr_screen(&none))).unwrap();
+    assert!(!snap.connected());
+    assert_eq!(snap.detected_count(), 0);
+    assert_eq!(snap.mac, None);
+}
+
+#[test]
+fn old_sim_device_settings_have_a_dvr() {
+    let d: SimDevice =
+        serde_json::from_str(r#"{"id":1,"model":"sg14","behaviour":"normal","imei":"350000000000001"}"#)
+            .unwrap();
+    assert_eq!(d.dvr, SimDvr::Fitted);
 }

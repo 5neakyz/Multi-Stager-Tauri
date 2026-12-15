@@ -587,6 +587,8 @@ pub fn toggle_output_op(app: AppHandle, port: &str) -> Result<(), String> {
             log_output_change(&app2, &p, on);
             v.output = Some(on);
             v.message = output_message(on);
+            // DVR monitor: POWER ON / OFF marker (no cycle number).
+            app2.state::<AppState>().dvr.power_phase(&app2, on, None);
         },
     )
 }
@@ -728,6 +730,9 @@ pub fn start_cycle(app: AppHandle, port: &str, on_minutes: u32, off_minutes: u32
                 if changed {
                     log_output_change(&app2, &port, is_on);
                 }
+                // DVR monitor: marker, and the ON phase opens a pass window.
+                let cycle = st.power.view().cycle.map(|c| c.completed + 1);
+                st.dvr.power_phase(&app2, is_on, cycle);
                 // A stop that raced the switch keeps showing "Stopping".
                 if flag.is_stopped() {
                     st.power.update(&app2, |v| v.output = Some(is_on));
@@ -757,12 +762,14 @@ pub fn start_cycle(app: AppHandle, port: &str, on_minutes: u32, off_minutes: u32
             (None, Ok(changed)) => {
                 if changed {
                     log_output_change(&app2, &port, false);
+                    st.dvr.power_phase(&app2, false, None);
                 }
                 ("Cycle stopped. Output is OFF.".to_string(), Some(false), false)
             }
             (Some(f), Ok(changed)) => {
                 if changed {
                     log_output_change(&app2, &port, false);
+                    st.dvr.power_phase(&app2, false, None);
                 }
                 (format!("Cycle failed: {f}. Output is OFF."), Some(false), true)
             }

@@ -1,0 +1,36 @@
+		 DVR Commissioning
+
+DVR Type     1 (Standard)
+DVR MAC      BA27EBFFFE086FB0
+DVR Status   0xA1 (Connected, Cameras On, Requests, )
+Battery      0x03 3944mV (Fault/Standby)
+Fault Code   200    (One or more cameras in fault)
+F/W Version  1.0.1_2.18-6
+Analog hub:  Not found
+Storage      Not reported by DVR
+Vehicle ID   
+DVR Last Server Connection  88s
+
+Pos         UID                   STATUS   ERR   Model
+Front       02000BFFFEEC98C9      01       02    MT9D111,IPC-HI3516EV200
+Right       020001FFFE556456      01       02    FH8856V2_GC2053,IPC-FH8852V210
+Rear        02000BFFFEEE77E7      01       02    MT9D111,IPC-HI3516EV200
+Left        020001FFFE90B10B      01       02    FH8856V2_GC2053,IPC-FH8852V210
+DFC   camera not detected
+Load  camera not detected
+Cam 7 camera not detected
+Cam 8 camera not detected
+
+[c] Commissioning mode      [v] Recording mode
+[w] WiFi on                 [f] WiFi off
+[s] Shutdown DVR            [r] Wake-up DVR
+[1] Set Front camera        [3] Set Rear camera
+[2] Set Right camera        [4] Set Left camera
+[5] Set Driver camera       [6] Set Load camera
+[7] Set Camera 7            [8] Set Camera 8
+[p] Enable Power/Prog Line  [o] Disable Power/Prog Line
+[Q] Decommission            [D] Restore default config
+[A] Program Power Chip      [U] Commission USB storage
+[e] Enter vehicle ID        [H] Decommission analog hub
+
+Press shift + camera number to decommission

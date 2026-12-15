@@ -10,9 +10,25 @@ impove auto stage - to better detect units - see logs
 after reseting bluetooth name -> return to default show screen (prod screen) whatever is selected in staging options
 test all after staging tick boxes
 
-custom windows bar
+
+loggs record fw version , bt name, num stats, stage result, stage time
+
+logging saved to network drive so accessible via many people - but needs to work if network drive down, 
+loggs should be archived or migrated to network drive if possible - do not want to be constantly reading to network drive after every single unit is staged- needs to be batched somehow
+
+stagers should support opening these logs searching and viewing easily
+
+add log behavior to help info
+
 
 # Big changes that need more detail before they can be built.
+
+## logs
+loggs record fw version , bt name, num stats, stage result, stage time
+logging saved to network drive so accessible via many people - but needs to work if network drive down, 
+loggs should be archived or migrated to network drive if possible - do not want to be constantly reading to network drive after every single unit is staged- needs to be batched somehow
+stagers should support opening these logs searching and viewing easily
+add log behavior to help info
 
 ## Power supply integration (big change, tbc)
 The power supply is programmable. Best practice is for power to be off when
@@ -24,6 +40,6 @@ Each device needs a label, and labels differ by device type:
 - All other trackers use the same size label, but need to record the IMEI and
   the job's part code.
 
-## DVR test logging (big change, tbc)
-A way to record information from the tracker's DVR screen (`9 E O`), to
+## ~~DVR test logging~~ (done: DVR monitor, see `docs/plans/dvr-monitor.md`)
+A way to record information from the tracker's DVR screen (`9 e o`), to
 better test DVR firmware updates.

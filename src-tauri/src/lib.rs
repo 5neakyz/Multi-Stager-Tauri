@@ -15,6 +15,7 @@
 //! * `logger`     – ring buffer + file + live log events
 //! * `devlog`     – opt-in diagnostic trace: TX, screen changes, parsing
 //! * `power`      – opt-in bench power supply (Tenma 72-2535/2550) control
+//! * `dvr`        – opt-in DVR monitor: watches a unit's DVR Commissioning screen
 //! * `state`      – `AppState`, snapshot, emitters
 //! * `connection` / `run` – connect/probe/disconnect and the run coordinator
 //! * `auto`       – auto stage: per-slot swap detection and staging
@@ -25,6 +26,7 @@ mod commands;
 mod connection;
 mod device;
 mod devlog;
+mod dvr;
 mod events;
 mod logger;
 mod parsing;
@@ -190,6 +192,11 @@ pub fn run() {
             commands::power_refresh,
             commands::power_start_cycle,
             commands::power_stop_cycle,
+            commands::dvr_start,
+            commands::dvr_stop,
+            commands::dvr_capture_once,
+            commands::get_dvr,
+            commands::clear_dvr,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

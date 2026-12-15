@@ -327,6 +327,7 @@
   background: color-mix(in srgb, var(--m-accent) 8%, transparent);
 }
 
+:root[data-style='marathon'][data-theme] .titlebar,
 :root[data-style='marathon'][data-theme] .statusbar,
 :root[data-style='marathon'][data-theme] .statusbar .item {
   font-size: 10.5px;

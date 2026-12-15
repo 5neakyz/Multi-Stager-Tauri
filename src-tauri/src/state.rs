@@ -18,8 +18,10 @@ use crate::auto::AutoSession;
 use crate::device::manager::DeviceManager;
 use crate::device::{DeviceEvents, DeviceView};
 use crate::devlog::{self, DevLogEntry, DevLogStatus};
+use crate::dvr::{DvrChange, DvrMonitor, DvrView};
 use crate::events::{self, TerminalChunk};
 use crate::logger::{self, LogEntry};
+use crate::parsing::dvr::DvrSnapshot;
 use crate::parsing::fields::ScreenFields;
 use crate::parsing::verdicts::Expectations;
 use crate::parsing::{firmware, personality};
@@ -57,6 +59,8 @@ pub struct AppState {
     expectations: Mutex<Expectations>,
     /// Bench power supply (Settings → Dev → Power supply).
     pub power: PowerSupply,
+    /// DVR monitor (Settings → Dev → DVR monitor).
+    pub dvr: DvrMonitor,
 }
 
 /// Where the log and tracker files currently are (`state://paths`).
@@ -87,6 +91,8 @@ pub struct AppSnapshot {
     pub dev_logs: Vec<DevLogEntry>,
     pub commands: Vec<CommandView>,
     pub power: PowerView,
+    pub dvr: Vec<DvrView>,
+    pub dvr_changes: Vec<DvrChange>,
 }
 
 impl AppState {
@@ -123,6 +129,7 @@ impl AppState {
             last_tracked: Mutex::new(HashMap::new()),
             expectations: Mutex::new(Expectations::default()),
             power: PowerSupply::default(),
+            dvr: DvrMonitor::default(),
         };
         s.recompute_expectations();
         s
@@ -147,6 +154,8 @@ impl AppState {
             dev_logs: devlog::recent(),
             commands: commands::list(),
             power: self.power.view(),
+            dvr: self.dvr.views(),
+            dvr_changes: self.dvr.changes(),
         }
     }
 
@@ -396,6 +405,8 @@ impl AppState {
     // ---- lifecycle ------------------------------------------------------------
 
     pub fn shutdown(&self) {
+        // Leave units at the main menu, not on the live DVR screen.
+        self.dvr.shutdown(&self.app);
         // Leave the bench supply OFF if a power cycle was running.
         self.power.shutdown(&self.app);
         if let Some(session) = self.auto.lock().unwrap().as_ref() {
@@ -434,6 +445,13 @@ impl DeviceEvents for AppEvents {
         let st = self.app.state::<AppState>();
         if st.tracker_capture.load(Ordering::Relaxed) {
             st.track_screen(port, fields);
+        }
+    }
+
+    fn dvr_screen(&self, port: &str, snap: &DvrSnapshot, screen: &str) {
+        let st = self.app.state::<AppState>();
+        if st.settings.lock().unwrap().dvr_monitor {
+            st.dvr.on_snapshot(&self.app, port, snap, screen);
         }
     }
 

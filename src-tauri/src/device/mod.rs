@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use crate::parsing::dvr::DvrSnapshot;
 use crate::parsing::fields::ScreenFields;
 use crate::parsing::verdicts::{self, Expectations, Verdicts};
 use crate::protocol::markers::MAIN_MENU;
@@ -151,6 +152,10 @@ pub trait DeviceEvents: Send + Sync {
     fn screen_settled(&self, port: &str, fields: &ScreenFields);
     /// The port failed (unplugged…). The actor has stopped.
     fn link_lost(&self, port: &str, error: &str);
+    /// A complete DVR Commissioning frame that differs from the last one
+    /// (about once a second while the screen is open: its counter ticks).
+    /// `screen` is the text it was parsed from.
+    fn dvr_screen(&self, _port: &str, _snap: &DvrSnapshot, _screen: &str) {}
 }
 
 pub type ProgressFn = Box<dyn FnMut(u64) + Send>;

@@ -16,6 +16,7 @@ use crate::auto;
 use crate::connection;
 use crate::device::DeviceState;
 use crate::devlog;
+use crate::dvr::{self, DvrView};
 use crate::events;
 use crate::logger;
 use crate::power::{self, PowerConfig};
@@ -81,17 +82,42 @@ pub fn probe(app: AppHandle, ports: Option<Vec<String>>) -> Res<()> {
 
 /// Devices that may receive operator input: connected, not part of a run
 /// (typing ESC during an install would cancel it on ML30 units).
+///
+/// DVR monitor: a key typed on the live DVR screen could trigger a DVR
+/// action, so broadcasts skip monitored devices, and input aimed at one
+/// stops its monitor first (which sends ESC ahead of the key).
 fn input_targets(
     st: &AppState,
     port: Option<&str>,
     broadcast: bool,
 ) -> Vec<crate::device::DeviceHandle> {
-    st.devices
+    let targets: Vec<_> = st
+        .devices
         .handles()
         .into_iter()
         .filter(|h| broadcast || Some(h.port.as_str()) == port)
         .filter(|h| h.state() != DeviceState::Staging)
-        .collect()
+        .collect();
+    if broadcast {
+        return targets
+            .into_iter()
+            .filter(|h| !st.dvr.is_monitoring(&h.port))
+            .collect();
+    }
+    stop_dvr_for_input(st, &targets);
+    targets
+}
+
+/// Stop the DVR monitor on ports that are about to receive operator input.
+fn stop_dvr_for_input(st: &AppState, targets: &[crate::device::DeviceHandle]) {
+    let monitored: Vec<String> = targets
+        .iter()
+        .filter(|h| st.dvr.is_monitoring(&h.port))
+        .map(|h| h.port.clone())
+        .collect();
+    if !monitored.is_empty() {
+        st.dvr.stop(&st.app, Some(&monitored), "keys typed to the unit");
+    }
 }
 
 /// Raw keyboard data from a terminal (xterm.js `onData`).
@@ -135,7 +161,10 @@ pub fn run_command(
         .into_iter()
         .filter(|h| ports.as_ref().is_none_or(|p| p.contains(&h.port)))
         .filter(|h| h.state() != DeviceState::Staging)
+        // "All devices" skips DVR-monitored units; named ports stop their monitor.
+        .filter(|h| ports.is_some() || !st.dvr.is_monitoring(&h.port))
         .collect();
+    stop_dvr_for_input(&st, &targets);
     if targets.is_empty() {
         return Err("No idle connected devices.".into());
     }
@@ -293,6 +322,10 @@ pub struct SettingsPatch {
     pub power_supply: Option<bool>,
     pub auto_stage: Option<bool>,
     pub auto_silence_secs: Option<u32>,
+    pub dvr_monitor: Option<bool>,
+    pub show_maintenance: Option<bool>,
+    pub show_logs: Option<bool>,
+    pub show_tracker: Option<bool>,
 }
 
 #[tauri::command]
@@ -309,6 +342,10 @@ pub fn update_settings(st: State<'_, AppState>, patch: SettingsPatch) -> Res<()>
     if patch.power_supply == Some(false) {
         st.power.stop_cycle(&st.app);
     }
+    // Hiding the DVR Monitor view stops all monitoring (units go back to the menu).
+    if patch.dvr_monitor == Some(false) {
+        st.dvr.stop(&st.app, None, "DVR monitor turned off");
+    }
     // Hiding the Auto button stops a running auto session (staging units finish).
     if patch.auto_stage == Some(false) && st.auto.lock().unwrap().is_some() {
         auto::stop_auto(st.app.clone())?;
@@ -322,6 +359,30 @@ pub fn update_settings(st: State<'_, AppState>, patch: SettingsPatch) -> Res<()>
                 crate::settings::AUTO_SILENCE_MIN,
                 crate::settings::AUTO_SILENCE_MAX,
             );
+        }
+        if let Some(v) = patch.show_maintenance {
+            s.show_maintenance = v;
+            if !v && s.active_view == "maintenance" {
+                s.active_view = "settings".into();
+            }
+        }
+        if let Some(v) = patch.show_logs {
+            s.show_logs = v;
+            if !v && s.active_view == "logs" {
+                s.active_view = "settings".into();
+            }
+        }
+        if let Some(v) = patch.show_tracker {
+            s.show_tracker = v;
+            if !v && s.active_view == "tracker" {
+                s.active_view = "settings".into();
+            }
+        }
+        if let Some(v) = patch.dvr_monitor {
+            s.dvr_monitor = v;
+            if !v && s.active_view == "dvr" {
+                s.active_view = "settings".into();
+            }
         }
         if let Some(v) = patch.power_supply {
             s.power_supply = v;
@@ -445,6 +506,10 @@ pub fn cancel_run(app: AppHandle, port: Option<String>) -> Res<()> {
 
 #[tauri::command]
 pub fn start_auto(app: AppHandle) -> Res<u64> {
+    // Auto stage checks in with its own keys: it would fight the monitor.
+    if app.state::<AppState>().dvr.any_monitoring() {
+        return Err("Stop the DVR monitor before starting auto stage.".into());
+    }
     auto::start_auto(app)
 }
 
@@ -578,6 +643,7 @@ pub fn open_path(app: AppHandle, which: String) -> Res<()> {
         "log" => logger::path().ok_or("no log file")?,
         "devlog" => devlog::path().ok_or("The dev log is not being recorded.")?,
         "tracker" => st.tracker.path(),
+        "dvr" => dvr_folder(&app)?,
         _ => return Err("unknown target".into()),
     };
     app.opener()
@@ -592,6 +658,7 @@ pub fn reveal_path(app: AppHandle, which: String) -> Res<()> {
         "log" => logger::path().ok_or("no log file")?,
         "devlog" => devlog::path().ok_or("The dev log is not being recorded.")?,
         "tracker" => st.tracker.path(),
+        "dvr" => dvr_folder(&app)?,
         _ => st.data_dir.clone(),
     };
     app.opener()
@@ -705,5 +772,48 @@ pub fn power_stop_cycle(app: AppHandle) -> Res<()> {
     if !st.power.stop_cycle(&app) {
         return Err("No power cycle is running.".into());
     }
+    Ok(())
+}
+
+// ---- DVR monitor (Settings → Dev → Enable DVR monitor) ------------------------------------
+//
+// Results arrive in `state://dvr` and `dvr://change`.
+
+/// `<log folder>/dvr`, created if missing.
+fn dvr_folder(app: &AppHandle) -> Res<PathBuf> {
+    let dir = dvr::folder(app);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+#[tauri::command]
+pub fn dvr_start(app: AppHandle, ports: Vec<String>) -> Res<()> {
+    app.state::<AppState>().dvr.start(&app, &ports, false)
+}
+
+/// Stop monitoring (all ports when omitted); units are sent ESC.
+#[tauri::command]
+pub fn dvr_stop(app: AppHandle, ports: Option<Vec<String>>) -> Res<()> {
+    app.state::<AppState>()
+        .dvr
+        .stop(&app, ports.as_deref(), "stopped by the operator");
+    Ok(())
+}
+
+/// Open the DVR screen, record one snapshot, go back to the main menu.
+#[tauri::command]
+pub fn dvr_capture_once(app: AppHandle, port: String) -> Res<()> {
+    app.state::<AppState>().dvr.start(&app, &[port], true)
+}
+
+#[tauri::command]
+pub fn get_dvr(st: State<'_, AppState>) -> Vec<DvrView> {
+    st.dvr.views()
+}
+
+/// Clear the view's change lines (the files are kept).
+#[tauri::command]
+pub fn clear_dvr(app: AppHandle, port: Option<String>) -> Res<()> {
+    app.state::<AppState>().dvr.clear(&app, port.as_deref());
     Ok(())
 }

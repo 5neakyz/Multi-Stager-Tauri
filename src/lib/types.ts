@@ -11,7 +11,7 @@ export type Theme =
   | 'redrunner'
   | 'invertedrunner'
   | 'pinkrunner';
-export type ViewMode = 'grid' | 'tabs';
+export type ViewMode = 'grid' | 'tabs' | 'dashboard';
 export type SimModel = 'sg14' | 'ml12' | 'sg301' | 'ml30';
 export type SimBehaviour =
   | 'normal'
@@ -22,6 +22,8 @@ export type SimBehaviour =
   | 'onBattery';
 /** Simulator timings: real-unit, or every wait × 0.2. */
 export type SimSpeed = 'realistic' | 'fast';
+/** The simulated unit's DVR: fitted, fitted with one camera in fault, or none. */
+export type SimDvr = 'fitted' | 'cameraFault' | 'none';
 
 /** One simulated unit (Settings → Dev), served as port `SIM{id}`. */
 export interface SimDevice {
@@ -29,6 +31,7 @@ export interface SimDevice {
   model: SimModel;
   behaviour: SimBehaviour;
   imei: string;
+  dvr: SimDvr;
 }
 export type AfterRunScreen = 'none' | 'productionTest' | 'status' | 'systemInfo';
 export type StepKind = 'cert' | 'firm' | 'pers' | 'ble' | 'custom';
@@ -106,10 +109,18 @@ export interface Settings {
   trackerPath: string | null;
   /** Custom log folder; null = shared default (ProgramData). */
   logDir: string | null;
+  /** Show the Maintenance view in the activity bar. */
+  showMaintenance: boolean;
+  /** Show the Logs view in the activity bar. */
+  showLogs: boolean;
+  /** Show the Tracker view in the activity bar. */
+  showTracker: boolean;
   /** Show the Dev Log view (recording is started there and not saved). */
   devLog: boolean;
   /** Show the Power Supply view (bench Tenma supply). */
   powerSupply: boolean;
+  /** Show the DVR Monitor view. */
+  dvrMonitor: boolean;
   /** Last values used in the Power Supply view. */
   power: PowerConfig;
   /** Show the Auto button in the Devices toolbar. */
@@ -164,8 +175,12 @@ export type SettingsPatch = Partial<
     | 'afterRunScreen'
     | 'simulatorEnabled'
     | 'simulatorSpeed'
+    | 'showMaintenance'
+    | 'showLogs'
+    | 'showTracker'
     | 'devLog'
     | 'powerSupply'
+    | 'dvrMonitor'
     | 'autoStage'
     | 'autoSilenceSecs'
   >
@@ -331,6 +346,91 @@ export interface AppSnapshot {
   devLogs: DevLogEntry[];
   commands: CommandView[];
   power: PowerView;
+  dvr: DvrView[];
+  dvrChanges: DvrChange[];
+}
+
+// ---- DVR monitor (Settings → Dev → Enable DVR monitor) ----
+
+export interface DvrCamera {
+  /** Front, Right, Rear, Left, DFC, Load, Cam 7, Cam 8. */
+  pos: string;
+  detected: boolean;
+  uid: string | null;
+  status: string | null;
+  err: string | null;
+  model: string | null;
+}
+
+/** One parsed DVR Commissioning frame (`ESC 9 e o`). */
+export interface DvrSnapshot {
+  /** [1, "Standard"]. */
+  dvrType: [number, string] | null;
+  mac: string | null;
+  /** Raw hex code (e.g. "A1") and the bracketed flags. */
+  status: { code: string; flags: string[] } | null;
+  battery: { code: string; mv: number | null; state: string | null } | null;
+  fault: { code: number; text: string | null } | null;
+  fwVersion: string | null;
+  analogHub: string | null;
+  storage: string | null;
+  vehicleId: string | null;
+  lastServerSecs: number | null;
+  /** Always the 8 slots, in screen order. */
+  cameras: DvrCamera[];
+}
+
+export type DvrSeverity = 'ok' | 'transient' | 'warn' | 'fault' | 'noPower';
+export interface DvrFaultInfo {
+  name: string;
+  meaning: string;
+  severity: DvrSeverity;
+}
+
+export type DvrPhase = 'idle' | 'entering' | 'watching' | 'paused' | 'error';
+
+/** The pass check of one power-on (or of the start of monitoring). */
+export interface DvrCheck {
+  label: string;
+  /** null while the window is open. */
+  passed: boolean | null;
+  text: string;
+  /** Unix ms when the window closes. */
+  endsAt: number;
+}
+
+/** DVR monitor state of one port (`state://dvr`, the complete list). */
+export interface DvrView {
+  port: string;
+  monitoring: boolean;
+  once: boolean;
+  phase: DvrPhase;
+  message: string;
+  error: boolean;
+  imei: string | null;
+  snapshot: DvrSnapshot | null;
+  fault: DvrFaultInfo | null;
+  /** Unix ms of the last frame. */
+  lastAt: number | null;
+  firstOkAt: number | null;
+  /** The session's CSV. */
+  file: string | null;
+  /** Bench power: null = unknown. */
+  power: boolean | null;
+  cycle: number | null;
+  check: DvrCheck | null;
+  gapAlarm: boolean;
+  staleMs: number;
+}
+
+export type DvrChangeKind = 'info' | 'change' | 'power' | 'gap' | 'pass' | 'fail';
+/** New change lines (`dvr://change`). */
+export interface DvrChange {
+  seq: number;
+  port: string;
+  time: string;
+  kind: DvrChangeKind;
+  lines: string[];
 }
 
 export interface PathsView {

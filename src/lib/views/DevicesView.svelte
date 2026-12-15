@@ -1,11 +1,13 @@
 <script lang="ts">
   // Devices: run bar (Connect / Disconnect / Probe / Run / Auto / Abort), quick
-  // commands (P-19), split grid (P-17) or one tab per device (P-18).
+  // commands (P-19), split grid (P-17), one tab per device (P-18) or the bench
+  // dashboard (one large status tile per slot).
   import { api } from '$lib/api';
   import { app, isRunning } from '$lib/state/app.svelte';
   import { confirm } from '$lib/state/ui.svelte';
   import { stateLabel } from '$lib/format';
   import DevicePanel from '$lib/components/DevicePanel.svelte';
+  import BenchDashboard from '$lib/components/BenchDashboard.svelte';
 
   const running = $derived(isRunning());
   const auto = $derived(running && !!app.run?.auto);
@@ -181,6 +183,15 @@
     >
       <i class="codicon codicon-window"></i>
     </button>
+    <button
+      class="icon-btn"
+      class:active={mode === 'dashboard'}
+      title="Bench dashboard: one large status tile per slot (each tile has a Terminal button)"
+      aria-label="Bench dashboard"
+      onclick={() => api.updateSettings({ viewMode: 'dashboard' })}
+    >
+      <i class="codicon codicon-dashboard"></i>
+    </button>
   </div>
 </div>
 
@@ -217,6 +228,8 @@
         {/if}
       </div>
     </div>
+  {:else if mode === 'dashboard'}
+    <BenchDashboard {devices} />
   {:else if mode === 'grid'}
     <div class="grid" style="grid-template-columns: repeat({cols}, minmax(0, 1fr));">
       {#each devices as d (d.port)}

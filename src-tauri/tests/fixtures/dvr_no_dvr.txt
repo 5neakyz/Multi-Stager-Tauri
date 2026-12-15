@@ -1,0 +1,37 @@
+SYNTHETIC frame (no capture yet): layout of dvr_standard.txt with no DVR fitted, per plan decision 5.4. Text above the title is ignored by the parser.
+		 DVR Commissioning
+
+DVR Type     1 (Standard)
+DVR MAC      
+DVR Status   0x00 ()
+Battery      0x00 0mV (Unknown)
+Fault Code   0      (No fault)
+F/W Version  
+Analog hub:  Not found
+Storage      Not reported by DVR
+Vehicle ID   
+DVR Last Server Connection  0s
+
+Pos         UID                   STATUS   ERR   Model
+Front camera not detected
+Right camera not detected
+Rear  camera not detected
+Left  camera not detected
+DFC   camera not detected
+Load  camera not detected
+Cam 7 camera not detected
+Cam 8 camera not detected
+
+[c] Commissioning mode      [v] Recording mode
+[w] WiFi on                 [f] WiFi off
+[s] Shutdown DVR            [r] Wake-up DVR
+[1] Set Front camera        [3] Set Rear camera
+[2] Set Right camera        [4] Set Left camera
+[5] Set Driver camera       [6] Set Load camera
+[7] Set Camera 7            [8] Set Camera 8
+[p] Enable Power/Prog Line  [o] Disable Power/Prog Line
+[Q] Decommission            [D] Restore default config
+[A] Program Power Chip      [U] Commission USB storage
+[e] Enter vehicle ID        [H] Decommission analog hub
+
+Press shift + camera number to decommission

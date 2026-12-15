@@ -5,6 +5,7 @@
   // from; they re-render from the mirror (app.svelte.ts) when shown again.
   import { app } from '$lib/state/app.svelte';
   import ActivityBar from '$lib/components/ActivityBar.svelte';
+  import TitleBar from '$lib/components/TitleBar.svelte';
   import StatusBar from '$lib/components/StatusBar.svelte';
   import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
   import Toasts from '$lib/components/Toasts.svelte';
@@ -16,36 +17,40 @@
   import DevLogView from '$lib/views/DevLogView.svelte';
   import SettingsView from '$lib/views/SettingsView.svelte';
   import PowerView from '$lib/views/PowerView.svelte';
+  import DvrView from '$lib/views/DvrView.svelte';
   import HelpView from '$lib/views/HelpView.svelte';
 
   const view = $derived(app.settings?.activeView ?? 'devices');
 </script>
 
-{#if app.error}
-  <div class="empty">
-    <i class="codicon codicon-error"></i>
-    <div>Could not load application state.</div>
-    <code class="selectable">{app.error}</code>
-  </div>
-{:else if !app.ready}
-  <div class="empty"><i class="codicon codicon-loading codicon-modifier-spin"></i></div>
-{:else}
-  <div class="workbench">
+<div class="workbench">
+  <TitleBar />
+  {#if app.error}
+    <div class="empty">
+      <i class="codicon codicon-error"></i>
+      <div>Could not load application state.</div>
+      <code class="selectable">{app.error}</code>
+    </div>
+  {:else if !app.ready}
+    <div class="empty"><i class="codicon codicon-loading codicon-modifier-spin"></i></div>
+  {:else}
     <div class="main">
       <ActivityBar />
       <section class="view">
         {#if view === 'setup'}
           <SetupView />
-        {:else if view === 'maintenance'}
+        {:else if view === 'maintenance' && app.settings.showMaintenance}
           <MaintenanceView />
-        {:else if view === 'tracker'}
+        {:else if view === 'tracker' && app.settings.showTracker}
           <TrackerView />
-        {:else if view === 'logs'}
+        {:else if view === 'logs' && app.settings.showLogs}
           <LogsView />
         {:else if view === 'devlog' && app.settings.devLog}
           <DevLogView />
         {:else if view === 'power' && app.settings.powerSupply}
           <PowerView />
+        {:else if view === 'dvr' && app.settings.dvrMonitor}
+          <DvrView />
         {:else if view === 'settings'}
           <SettingsView />
         {:else if view === 'help'}
@@ -56,8 +61,8 @@
       </section>
     </div>
     <StatusBar />
-  </div>
-{/if}
+  {/if}
+</div>
 
 <ConfirmDialog />
 <Toasts />
@@ -68,7 +73,8 @@
     flex-direction: column;
     height: 100vh;
   }
-  .main {
+  .main,
+  .empty {
     flex: 1;
     display: flex;
     min-height: 0;

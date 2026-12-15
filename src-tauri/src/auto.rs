@@ -996,6 +996,7 @@ mod tests {
             model: sim::SimModel::Sg301,
             behaviour: sim::SimBehaviour::OnBattery,
             imei: "351234567890961".into(),
+            dvr: sim::SimDvr::Fitted,
         });
         let devices = DeviceManager::default();
         let h = devices.open("SIM96", Arc::new(Null)).unwrap();

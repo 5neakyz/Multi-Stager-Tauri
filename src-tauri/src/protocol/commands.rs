@@ -26,6 +26,7 @@ pub enum CommandId {
     FactoryReset,
     ResetBluetoothName,
     ConfirmInstall,
+    DvrScreen,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -171,6 +172,16 @@ pub const COMMANDS: &[CommandDef] = &[
         destructive: false,
         description: "Ctrl X — confirms an ML30 3.17 firmware install",
     },
+    CommandDef {
+        id: CommandId::DvrScreen,
+        label: "DVR",
+        // All lowercase: the DVR screen treats upper-case letters as other
+        // commands. Never derive these bytes from a label.
+        keys: &[ESC, b'9', b'e', b'o'],
+        group: CommandGroup::Internal,
+        destructive: false,
+        description: "DVR Commissioning screen (ESC 9 e o), used by the DVR monitor only",
+    },
 ];
 
 /// Maintenance commands that can run on every unit after the file steps
@@ -251,6 +262,12 @@ mod tests {
         assert_eq!(keys(CommandId::EraseReports), "ESC 9 i y");
         assert_eq!(keys(CommandId::EraseDatastore), "ESC 9 j y");
         assert_eq!(keys(CommandId::EraseDebugs), "ESC 9 k b");
+    }
+
+    #[test]
+    fn dvr_screen_keys_are_lowercase_bytes() {
+        assert_eq!(get(CommandId::DvrScreen).keys, &[0x1B, 0x39, 0x65, 0x6F]);
+        assert!(!list().iter().any(|c| c.id == CommandId::DvrScreen));
     }
 
     #[test]

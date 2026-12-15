@@ -12,3 +12,8 @@ vite.config.ts.timestamp-*
 
 # Local only
 docs/
+
+# Release output: only the portable .exe is committed
+/Output/**
+!/Output/**/
+!/Output/**/*_portable.exe

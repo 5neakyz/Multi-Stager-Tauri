@@ -6,6 +6,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type {
   AppSnapshot,
   CommandId,
+  DvrView,
   PortInfo,
   PowerConfig,
   SettingsPatch,
@@ -14,7 +15,7 @@ import type {
 } from './types';
 import { notifyError } from './state/notify.svelte';
 
-type PathTarget = 'data' | 'log' | 'tracker' | 'devlog';
+type PathTarget = 'data' | 'log' | 'tracker' | 'devlog' | 'dvr';
 
 /** Invoke and surface failures as a notification (returns undefined on error). */
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T | undefined> {
@@ -84,4 +85,10 @@ export const api = {
   powerStartCycle: (port: string, onMinutes: number, offMinutes: number) =>
     call<void>('power_start_cycle', { port, onMinutes, offMinutes }),
   powerStopCycle: () => call<void>('power_stop_cycle'),
+
+  dvrStart: (ports: string[]) => call<void>('dvr_start', { ports }),
+  dvrStop: (ports?: string[]) => call<void>('dvr_stop', { ports }),
+  dvrCaptureOnce: (port: string) => call<void>('dvr_capture_once', { port }),
+  getDvr: () => call<DvrView[]>('get_dvr'),
+  clearDvr: (port?: string) => call<void>('clear_dvr', { port }),
 };

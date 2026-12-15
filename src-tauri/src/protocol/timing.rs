@@ -62,6 +62,25 @@ pub const AUTO_STATUS_WAIT: Duration = Duration::from_secs(3);
 /// Auto stage: how often each slot looks at its port.
 pub const AUTO_POLL: Duration = Duration::from_millis(100);
 
+/// DVR monitor: after `9 e o`, wait this long for a DVR screen frame.
+pub const DVR_ENTER_WAIT: Duration = Duration::from_secs(3);
+/// DVR monitor: entry attempts (the first plus two retries).
+pub const DVR_ENTER_ATTEMPTS: u32 = 3;
+/// DVR monitor: no frame for this long (≈3 missed 1 s redraws) → "stale" (amber).
+pub const DVR_STALE: Duration = Duration::from_secs(3);
+/// DVR monitor: no frame for this long with the power ON → re-enter the screen.
+pub const DVR_REENTER: Duration = Duration::from_secs(10);
+/// DVR monitor: after a failed re-entry, wait this long before the next try
+/// (then every last value): 10 s, 30 s, 60 s, 60 s…
+pub const DVR_REENTER_RETRY: [Duration; 2] = [Duration::from_secs(30), Duration::from_secs(60)];
+/// DVR monitor: a silence with the power ON longer than this is marked red.
+pub const DVR_GAP_ALARM: Duration = Duration::from_secs(5 * 60);
+/// DVR monitor: after POWER ON (or monitoring start), the checks must pass within this.
+pub const DVR_PASS_WINDOW: Duration = Duration::from_secs(10 * 60);
+/// DVR monitor: `state://dvr` at most this often per port, and an unchanged
+/// DVR frame is re-reported by the actor this often (the screen redraws every 1 s).
+pub const DVR_EMIT_INTERVAL: Duration = Duration::from_secs(1);
+
 /// Terminal bytes are batched and emitted to the UI at most this often.
 pub const TERMINAL_EMIT_INTERVAL: Duration = Duration::from_millis(30);
 /// Screen text is re-parsed for fields at most this often.

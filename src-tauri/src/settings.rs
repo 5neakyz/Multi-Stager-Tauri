@@ -69,6 +69,8 @@ pub enum Theme {
 pub enum ViewMode {
     Grid,
     Tabs,
+    /// One large status tile per slot.
+    Dashboard,
 }
 
 /// Screen every connected unit is sent to when a run finishes.
@@ -128,6 +130,12 @@ pub struct Settings {
     pub tracker_path: Option<String>,
     /// Custom log folder; `None` = the shared default (ProgramData).
     pub log_dir: Option<String>,
+    /// Settings → General: show the Maintenance view in the activity bar.
+    pub show_maintenance: bool,
+    /// Settings → General: show the Logs view in the activity bar.
+    pub show_logs: bool,
+    /// Settings → General: show the Tracker view in the activity bar.
+    pub show_tracker: bool,
     /// Settings → Dev: show the Dev Log view. Recording itself is started
     /// there and is not saved (off after every launch).
     pub dev_log: bool,
@@ -135,6 +143,8 @@ pub struct Settings {
     pub power_supply: bool,
     /// Last values used in the Power Supply view.
     pub power: PowerConfig,
+    /// Settings → Dev: show the DVR Monitor view.
+    pub dvr_monitor: bool,
     /// Settings → Dev: show the Auto button in the Devices toolbar.
     pub auto_stage: bool,
     /// Auto stage: check in on a slot after this many seconds of silence.
@@ -184,9 +194,13 @@ impl Default for Settings {
             legacy_simulator_count: None,
             tracker_path: None,
             log_dir: None,
+            show_maintenance: true,
+            show_logs: true,
+            show_tracker: true,
             dev_log: false,
             power_supply: false,
             power: PowerConfig::default(),
+            dvr_monitor: false,
             auto_stage: false,
             auto_silence_secs: AUTO_SILENCE_DEFAULT,
             next_custom_id: 1,
@@ -300,6 +314,7 @@ impl Settings {
             model: sim::SimModel::Sg14,
             behaviour: sim::SimBehaviour::Normal,
             imei: sim::random_imei(),
+            dvr: sim::SimDvr::Fitted,
         });
         self.repair_sim_devices();
         Ok(id)
@@ -511,6 +526,11 @@ mod tests {
         assert!(s.post_staging.is_empty());
         assert!(s.log_dir.is_none());
         assert!(!s.auto_stage);
+        assert!(!s.dvr_monitor);
+        // Settings saved before these existed keep these views visible.
+        assert!(s.show_maintenance);
+        assert!(s.show_logs);
+        assert!(s.show_tracker);
         assert_eq!(s.auto_silence_secs, AUTO_SILENCE_DEFAULT);
         // Out-of-range silence periods are clamped on load.
         let s = Settings::from_json(r#"{"autoSilenceSecs":0}"#).unwrap();

@@ -46,7 +46,7 @@
       <b>make sure to check these.</b>
     </li>
     <li>There are other styles in Settings.</li>
-    <li>You can switch the device view between split view and tab view.</li>
+    <li>You can switch the device view between split view, tab view and the bench dashboard. The dashboard shows one large tile per slot (IMEI and ICCID with copy buttons, screen checks, time in the current status, and a big status colour with unit counts) that can be read from across the bench; use a tile's Terminal button to open that slot's terminal.</li>
     <li>
       Click into a device screen to send keyboard input. By default it broadcasts to all devices;
       turn Broadcast off to send only to the device you click on.
@@ -125,6 +125,46 @@
     </li>
     <li>
       How long a slot must be silent before it is checked is set in Settings → Dev (default 5 s).
+    </li>
+  </ul>
+
+  <h2>DVR monitor</h2>
+  <p>
+    For testing DVR firmware: <b>Settings → Dev → Enable DVR monitor</b>, then open the
+    <b>DVR Monitor</b> view and press <b>Start</b> on a ready unit. The app returns the unit to its
+    main menu, opens the DVR Commissioning screen (<code>ESC 9 e o</code>) and then only listens:
+    the screen redraws itself every second.
+  </p>
+  <ul>
+    <li>
+      Each card shows the DVR's status, battery, fault code and the eight camera slots: green for
+      <code>STATUS 03</code> / <code>ERR 00</code>, red for anything else, grey when not detected.
+      Without a DVR it shows <b>No DVR connected</b>.
+    </li>
+    <li>
+      Every change is listed on the card and written to a CSV and a log in the
+      <code>dvr</code> folder next to the normal log (<b>Open log folder</b>), one pair per session.
+      The ticking <i>Last Server Connection</i> counter alone is not a change.
+    </li>
+    <li>
+      Each power-on from the <b>Power Supply</b> view (and the start of monitoring) is checked:
+      within 10 minutes one screen must show <i>Connected</i>, fault 0, every camera OK and no fewer
+      cameras than the first good screen. The result (PASS / FAIL with the reason) and the boot
+      timings are logged. Silence while the power is OFF is expected.
+    </li>
+    <li>
+      If the screen stops arriving for 10 s with the power on (the unit rebooted), the app opens it
+      again, waiting longer after each failed try. Silence for over 5 minutes with the power on is
+      marked red.
+    </li>
+    <li>
+      <b>Capture once</b> records one snapshot and returns the unit to its main menu.
+      <b>Stop</b> also leaves the unit at its main menu.
+    </li>
+    <li>
+      Keys on the DVR screen are live DVR commands (shutdown, decommission…), so the view has no
+      buttons for them. Typing in a monitored unit's terminal stops its monitor first, and
+      broadcast typing skips it. Auto stage can't start while monitoring.
     </li>
   </ul>
 

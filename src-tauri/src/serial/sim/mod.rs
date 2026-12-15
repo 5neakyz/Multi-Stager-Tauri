@@ -35,6 +35,10 @@
 //! configured (tests) falls back to the original fixed layout: `SIM2` needs
 //! Ctrl X, `SIM4` is unresponsive, the rest are standard SG14s.
 //!
+//! DVR: every family has the DVR Commissioning screen (`ESC 9 e o`). Its
+//! DVR comes up over ~36 s after a boot (cameras one by one); the device's
+//! [`SimDvr`] option can make one camera stay in fault, or leave the DVR out.
+//!
 //! Persistent "flash" (firmware, server IP, personality, root key) is kept per
 //! port for the lifetime of the app, so reconnecting shows staged values. The
 //! Production Test Screen layout is **invented** (no capture exists yet).
@@ -48,7 +52,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use self::profile::{BootInfo, BootKind, FirmwareInstall, Gprs, StatusInfo};
+use self::profile::{BootInfo, BootKind, DvrSim, FirmwareInstall, Gprs, StatusInfo};
 use super::transport::Transport;
 use crate::parsing::personality;
 use crate::protocol::xmodem::{self, ACK, CAN, EOT, NAK, PAD, SOH, STX};
@@ -78,6 +82,19 @@ pub enum SimBehaviour {
     NoServer,
     NoGps,
     OnBattery,
+}
+
+/// The simulated unit's DVR (Settings → Dev, per device).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SimDvr {
+    /// DVR with four IP cameras that come up after each boot.
+    #[default]
+    Fitted,
+    /// As `Fitted`, but the Right camera stays at `01`/`02` (fault 200).
+    CameraFault,
+    /// No DVR: the screen draws without `Connected` and with no cameras.
+    None,
 }
 
 /// How fast simulated units run (Settings → Dev).
@@ -116,6 +133,9 @@ pub struct SimDevice {
     pub model: SimModel,
     pub behaviour: SimBehaviour,
     pub imei: String,
+    /// Older settings files have no DVR option: fitted.
+    #[serde(default)]
+    pub dvr: SimDvr,
 }
 
 impl SimDevice {
@@ -136,6 +156,7 @@ impl SimDevice {
             model,
             behaviour,
             imei: format!("3500000000{id:05}"),
+            dvr: SimDvr::Fitted,
         }
     }
 }
@@ -241,6 +262,11 @@ pub fn describe(d: &SimDevice) -> String {
         SimBehaviour::NoGps => " · never gets GPS",
         SimBehaviour::OnBattery => " · on battery (sleeps)",
     };
+    let b = match d.dvr {
+        SimDvr::Fitted => b.to_string(),
+        SimDvr::CameraFault => format!("{b} · DVR camera fault"),
+        SimDvr::None => format!("{b} · no DVR"),
+    };
     format!(
         "Simulated {}{b} · IMEI …{}",
         d.model.label(),
@@ -342,11 +368,18 @@ const WAKE_MS: u64 = 6_000;
 /// How often the sim prints a bare `GETVER,F`: noise the app must tolerate.
 /// Nothing in the app may rely on it.
 const GETVER_EVERY_MS: u64 = 10_000;
+/// DVR after a boot (realistic ms): answers and reports `Connected`, then
+/// camera *i* is detected at `FIRST + i × GAP` and turns `03`/`00` `OK` later.
+const DVR_CONNECT_MS: u64 = 8_000;
+const DVR_CAMERA_FIRST_MS: u64 = 15_000;
+const DVR_CAMERA_GAP_MS: u64 = 5_000;
+const DVR_CAMERA_OK_MS: u64 = 6_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Screen {
     Status,
     Production,
+    Dvr,
 }
 
 enum Mode {
@@ -361,6 +394,9 @@ enum Mode {
         size: usize,
         crc: u16,
     },
+    /// On the DVR Commissioning screen: its action keys are not simulated
+    /// (they are live DVR commands on a real unit); ESC leaves.
+    Dvr,
     /// Battery unit asleep. The first key starts the wake-up.
     Asleep {
         waking: bool,
@@ -425,6 +461,9 @@ pub struct SimTransport {
     deaf_until: Option<Instant>,
     /// Next stray `GETVER,F`.
     next_noise: Option<Instant>,
+    dvr: SimDvr,
+    /// `DVR Last Server Connection`: goes up on every redraw.
+    dvr_counter: u32,
 }
 
 impl SimTransport {
@@ -466,6 +505,8 @@ impl SimTransport {
             present: true,
             deaf_until: None,
             next_noise: None,
+            dvr: dev.dvr,
+            dvr_counter: 0,
         };
         if sim.kind == SimBehaviour::OnBattery {
             sim.mode = Mode::Asleep { waking: false };
@@ -614,7 +655,7 @@ impl SimTransport {
         // Battery: sleep after a minute without keys (not mid-download / boot).
         if self.kind == SimBehaviour::OnBattery
             && self.present
-            && matches!(self.mode, Mode::Idle | Mode::Menu | Mode::Advanced(_))
+            && matches!(self.mode, Mode::Idle | Mode::Menu | Mode::Advanced(_) | Mode::Dvr)
             && !self.is_deaf()
             && now.saturating_duration_since(self.last_activity) >= self.t(BATTERY_SLEEP_MS)
         {
@@ -642,11 +683,13 @@ impl SimTransport {
             let period = match screen {
                 Screen::Status => Duration::from_secs(1),
                 Screen::Production => Duration::from_secs(2),
+                Screen::Dvr => Duration::from_secs(1),
             };
             self.refresh = Some((screen, now + period));
             match screen {
                 Screen::Status => self.draw_status(),
                 Screen::Production => self.draw_production(),
+                Screen::Dvr => self.draw_dvr(),
             }
         }
     }
@@ -907,6 +950,17 @@ impl SimTransport {
                 self.mode = Mode::Menu;
             }
             b"d" | b"dw" | b"dwb" => {}
+            // Device Info → DVR Commissioning. Lowercase only: `E` / `O`
+            // fall through to "ignore".
+            b"e" => {
+                let menu = profile::device_info_menu();
+                self.emit(&menu);
+            }
+            b"eo" => {
+                self.mode = Mode::Dvr;
+                self.draw_dvr();
+                self.refresh = Some((Screen::Dvr, Instant::now() + Duration::from_secs(1)));
+            }
             // Screens the sim doesn't have: ignore the key.
             _ => self.mode = Mode::Advanced(Vec::new()),
         }
@@ -1184,6 +1238,61 @@ impl SimTransport {
             port: &self.name,
         };
         let s = self.model.status_screen(&info);
+        self.emit(&s);
+    }
+
+    /// What the DVR shows now, from the time since the unit booted.
+    fn dvr_state(&self) -> DvrSim {
+        let up = self.boot.elapsed();
+        let at = |ms: u64| up >= self.t(ms);
+        if self.dvr == SimDvr::None || !at(DVR_CONNECT_MS) {
+            return DvrSim {
+                connected: false,
+                cameras: [None; 4],
+                fault: 0,
+                cameras_on: false,
+                last_server_secs: 0,
+            };
+        }
+        let mut cameras = [None; 4];
+        for (i, cam) in cameras.iter_mut().enumerate() {
+            let found = DVR_CAMERA_FIRST_MS + i as u64 * DVR_CAMERA_GAP_MS;
+            let faulty = self.dvr == SimDvr::CameraFault && i == 1;
+            if at(found) {
+                *cam = Some(if at(found + DVR_CAMERA_OK_MS) && !faulty {
+                    ("03", "00")
+                } else {
+                    ("01", "02")
+                });
+            }
+        }
+        let any_bad = cameras.iter().flatten().any(|c| *c != ("03", "00"));
+        let all_found = cameras.iter().all(|c| c.is_some());
+        let fault = if any_bad {
+            200
+        } else if !all_found {
+            20
+        } else {
+            0
+        };
+        DvrSim {
+            connected: true,
+            cameras,
+            fault,
+            cameras_on: fault == 0,
+            last_server_secs: self.dvr_counter,
+        }
+    }
+
+    fn draw_dvr(&mut self) {
+        let state = self.dvr_state();
+        if state.connected {
+            self.dvr_counter += 1;
+        }
+        let s = profile::dvr_screen(&DvrSim {
+            last_server_secs: if state.connected { self.dvr_counter } else { 0 },
+            ..state
+        });
         self.emit(&s);
     }
 

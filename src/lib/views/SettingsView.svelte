@@ -5,7 +5,7 @@
   import { api } from '$lib/api';
   import { notifyError } from '$lib/state/notify.svelte';
   import { app, isRunning } from '$lib/state/app.svelte';
-  import type { SimBehaviour, SimDevice, SimModel, SimSpeed, Theme, ViewMode } from '$lib/types';
+  import type { SimBehaviour, SimDevice, SimDvr, SimModel, SimSpeed, Theme, ViewMode } from '$lib/types';
   import { MARATHON_CREDIT, THEMES, type ThemeInfo } from '$lib/themes';
   import { ui } from '$lib/state/ui.svelte';
 
@@ -38,6 +38,11 @@
     { value: 'noServer', label: 'Never connects to server' },
     { value: 'noGps', label: 'Never gets GPS' },
     { value: 'onBattery', label: 'On battery (sleeps)' },
+  ];
+  const SIM_DVRS: { value: SimDvr; label: string }[] = [
+    { value: 'fitted', label: 'Fitted' },
+    { value: 'cameraFault', label: 'Fitted, camera fault' },
+    { value: 'none', label: 'Not fitted' },
   ];
   const connectedPorts = $derived(new Set(app.devices.map((d) => d.port)));
   const editSim = (id: number, p: Partial<SimDevice>) =>
@@ -190,6 +195,18 @@
                   editSim(d.id, { behaviour: e.currentTarget.value as SimBehaviour })}
               >
                 {#each SIM_BEHAVIOURS as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">DVR</span>
+              <select
+                class="input"
+                value={d.dvr}
+                disabled={running}
+                title="What the DVR Commissioning screen (ESC 9 e o) shows"
+                onchange={(e) => editSim(d.id, { dvr: e.currentTarget.value as SimDvr })}
+              >
+                {#each SIM_DVRS as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
               </select>
             </label>
             <span class="field imei-field">
@@ -362,8 +379,79 @@
         </button>
       </div>
     {/if}
+    <label class="setting check">
+      <input
+        type="checkbox"
+        checked={s.dvrMonitor}
+        onchange={() => api.updateSettings({ dvrMonitor: !s.dvrMonitor })}
+      />
+      <div>
+        <div class="name">Enable DVR monitor (dev)</div>
+        <div class="desc muted">
+          Adds a <strong>DVR Monitor</strong> view to the activity bar. It parks a unit on its DVR
+          Commissioning screen (<code>ESC 9 e o</code>) and records what the unit reports about its
+          DVR: status, battery, fault code and the eight camera slots. Each change goes to a CSV and
+          a log in the <code>dvr</code> folder next to the normal log. With the power supply
+          cycling, each power-on is checked: within 10 minutes the DVR must be connected, show
+          fault 0 and have every camera at STATUS 03 / ERR 00. Typing to a monitored unit stops
+          its monitor first. Turning this off stops all monitoring.
+        </div>
+      </div>
+    </label>
+    {#if s.dvrMonitor}
+      <div class="row">
+        <button class="btn secondary small" onclick={() => api.updateSettings({ activeView: 'dvr' })}>
+          Open DVR Monitor view
+        </button>
+      </div>
+    {/if}
   </section>
   {:else}
+  <section>
+    <h2>Views</h2>
+    <label class="setting check">
+      <input
+        type="checkbox"
+        checked={s.showMaintenance}
+        onchange={() => api.updateSettings({ showMaintenance: !s.showMaintenance })}
+      />
+      <div>
+        <div class="name">Show Maintenance</div>
+        <div class="desc muted">
+          Shows the Maintenance view in the activity bar. Post-staging maintenance steps still
+          run when it is hidden.
+        </div>
+      </div>
+    </label>
+    <label class="setting check">
+      <input
+        type="checkbox"
+        checked={s.showTracker}
+        onchange={() => api.updateSettings({ showTracker: !s.showTracker })}
+      />
+      <div>
+        <div class="name">Show Tracker</div>
+        <div class="desc muted">
+          Shows the Tracker view in the activity bar. Units are still recorded in the tracker CSV
+          when it is hidden.
+        </div>
+      </div>
+    </label>
+    <label class="setting check">
+      <input
+        type="checkbox"
+        checked={s.showLogs}
+        onchange={() => api.updateSettings({ showLogs: !s.showLogs })}
+      />
+      <div>
+        <div class="name">Show Logs</div>
+        <div class="desc muted">
+          Shows the Logs view in the activity bar. The log file is still written when it is hidden.
+        </div>
+      </div>
+    </label>
+  </section>
+
   <section>
     <h2>Devices</h2>
     <div class="setting">

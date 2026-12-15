@@ -17,6 +17,8 @@ import type {
   DevLogEntry,
   DevLogStatus,
   DeviceView,
+  DvrChange,
+  DvrView,
   LogEntry,
   PathsView,
   PortInfo,
@@ -30,6 +32,7 @@ import { initTerminalBus } from '../terminalBus';
 
 const LOG_LIMIT = 5000;
 const DEV_LOG_LIMIT = 3000;
+const DVR_CHANGE_LIMIT = 4000;
 
 export const app = $state({
   ready: false,
@@ -50,6 +53,8 @@ export const app = $state({
   devLogs: [] as DevLogEntry[],
   commands: [] as CommandView[],
   power: null as unknown as PowerView,
+  dvr: [] as DvrView[],
+  dvrChanges: [] as DvrChange[],
 });
 
 let started = false;
@@ -86,6 +91,16 @@ export async function initApp() {
     listen('devlog://cleared', () => (app.devLogs = [])),
     listen<DevLogStatus>('state://devlog', (e) => (app.devLog = e.payload)),
     listen<PowerView>('state://power', (e) => (app.power = e.payload)),
+    listen<DvrView[]>('state://dvr', (e) => (app.dvr = e.payload)),
+    listen<DvrChange>('dvr://change', (e) => {
+      app.dvrChanges.push(e.payload);
+      if (app.dvrChanges.length > DVR_CHANGE_LIMIT)
+        app.dvrChanges.splice(0, app.dvrChanges.length - DVR_CHANGE_LIMIT);
+    }),
+    listen<string | null>('dvr://cleared', (e) => {
+      const port = e.payload;
+      app.dvrChanges = port ? app.dvrChanges.filter((c) => c.port !== port) : [];
+    }),
     initTerminalBus(),
   ]);
 
@@ -117,6 +132,9 @@ function applySnapshot(s: AppSnapshot) {
   app.devLogs = [...s.devLogs, ...app.devLogs.filter((l) => !knownDev.has(l.seq))];
   app.commands = s.commands;
   app.power = s.power;
+  app.dvr = s.dvr;
+  const knownDvr = new Set(s.dvrChanges.map((c) => c.seq));
+  app.dvrChanges = [...s.dvrChanges, ...app.dvrChanges.filter((c) => !knownDvr.has(c.seq))];
 }
 
 // ---- derived helpers (pure functions of the mirror) ------------------------------

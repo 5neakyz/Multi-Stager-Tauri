@@ -607,3 +607,114 @@ Commissioning field: \r\n",
         )
     }
 }
+
+// ---- DVR Commissioning screen (`ESC 9 e o`) ------------------------------------------------
+
+/// The simulated DVR's four IP cameras: position, UID, model.
+pub(super) const DVR_CAMERAS: [(&str, &str, &str); 4] = [
+    ("Front", "02000BFFFEEC98C9", "MT9D111,IPC-HI3516EV200"),
+    ("Right", "020001FFFE556456", "FH8856V2_GC2053,IPC-FH8852V210"),
+    ("Rear", "02000BFFFEEE77E7", "MT9D111,IPC-HI3516EV200"),
+    ("Left", "020001FFFE90B10B", "FH8856V2_GC2053,IPC-FH8852V210"),
+];
+const DVR_EMPTY_SLOTS: [&str; 4] = ["DFC", "Load", "Cam 7", "Cam 8"];
+
+/// What the simulated DVR shows at one moment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DvrSim {
+    pub connected: bool,
+    /// `STATUS` / `ERR` per IP camera; `None` = not detected.
+    pub cameras: [Option<(&'static str, &'static str)>; 4],
+    pub fault: u32,
+    pub cameras_on: bool,
+    pub last_server_secs: u32,
+}
+
+fn dvr_fault_text(code: u32) -> &'static str {
+    match code {
+        0 => "No fault",
+        20 => "Camera waiting for IP change",
+        21 => "Camera waiting to reboot",
+        200 => "One or more cameras in fault",
+        _ => "Fault",
+    }
+}
+
+/// The DVR Commissioning frame, laid out like the real capture
+/// (`docs/example_dvr_screen/example.txt`): 13-column labels, a trailing
+/// `, ` after every status flag, two camera row shapes, and the action menu
+/// ending without a line break.
+pub(super) fn dvr_screen(d: &DvrSim) -> String {
+    let mut flags = Vec::new();
+    let mut code = 0u8;
+    if d.connected {
+        flags.push("Connected");
+        code |= 0x80;
+        if d.cameras_on {
+            flags.push("Cameras On");
+            code |= 0x20;
+        }
+        flags.push("Requests");
+        code |= 0x01;
+    }
+    let flag_text: String = flags.iter().map(|f| format!("{f}, ")).collect();
+    let mut s = String::from("\x1b[2J\t\t DVR Commissioning\r\n\r\n");
+    let line = |s: &mut String, label: &str, value: &str| {
+        s.push_str(&format!("{label:<13}{value}\r\n"));
+    };
+    line(&mut s, "DVR Type", "1 (Standard)");
+    line(&mut s, "DVR MAC", if d.connected { "BA27EBFFFE086FB0" } else { "" });
+    line(&mut s, "DVR Status", &format!("0x{code:02X} ({flag_text})"));
+    if d.connected {
+        line(&mut s, "Battery", "0x03 3944mV (Fault/Standby)");
+    } else {
+        line(&mut s, "Battery", "0x00 0mV (Unknown)");
+    }
+    line(
+        &mut s,
+        "Fault Code",
+        &format!("{:<7}({})", d.fault, dvr_fault_text(d.fault)),
+    );
+    line(&mut s, "F/W Version", if d.connected { "1.0.1_2.18-6" } else { "" });
+    line(&mut s, "Analog hub:", "Not found");
+    line(&mut s, "Storage", "Not reported by DVR");
+    line(&mut s, "Vehicle ID", "");
+    s.push_str(&format!(
+        "DVR Last Server Connection  {}s\r\n\r\n",
+        d.last_server_secs
+    ));
+    s.push_str("Pos         UID                   STATUS   ERR   Model\r\n");
+    for (i, (pos, uid, model)) in DVR_CAMERAS.iter().enumerate() {
+        match d.cameras[i] {
+            Some((st, err)) => s.push_str(&format!(
+                "{pos:<12}{uid:<22}{st:<9}{err:<6}{model}\r\n"
+            )),
+            None => s.push_str(&format!("{pos:<6}camera not detected\r\n")),
+        }
+    }
+    for pos in DVR_EMPTY_SLOTS {
+        s.push_str(&format!("{pos:<6}camera not detected\r\n"));
+    }
+    s.push_str(
+        "\r\n\
+[c] Commissioning mode      [v] Recording mode\r\n\
+[w] WiFi on                 [f] WiFi off\r\n\
+[s] Shutdown DVR            [r] Wake-up DVR\r\n\
+[1] Set Front camera        [3] Set Rear camera\r\n\
+[2] Set Right camera        [4] Set Left camera\r\n\
+[5] Set Driver camera       [6] Set Load camera\r\n\
+[7] Set Camera 7            [8] Set Camera 8\r\n\
+[p] Enable Power/Prog Line  [o] Disable Power/Prog Line\r\n\
+[Q] Decommission            [D] Restore default config\r\n\
+[A] Program Power Chip      [U] Commission USB storage\r\n\
+[e] Enter vehicle ID        [H] Decommission analog hub\r\n\
+\r\n\
+Press shift + camera number to decommission",
+    );
+    s
+}
+
+/// The screen after `ESC 9 e` (invented: no capture yet).
+pub(super) fn device_info_menu() -> String {
+    "\x1b[2J\r\t\t\tDevice Info\r\n\r\n\r\no - DVR Commissioning\r\n\r\nSelect option >".into()
+}
