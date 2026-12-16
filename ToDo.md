@@ -43,3 +43,13 @@ Each device needs a label, and labels differ by device type:
 ## ~~DVR test logging~~ (done: DVR monitor, see `docs/plans/dvr-monitor.md`)
 A way to record information from the tracker's DVR screen (`9 e o`), to
 better test DVR firmware updates.
+
+show power in DVR screen
+include storage 
+integrat prod test (no cams)
+
+lete update firmware 
+let me commission or decomm
+
+io board integration 
+improve DVR record keeping (CSV has duplicates)
