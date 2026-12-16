@@ -84,31 +84,27 @@ pub fn probe(app: AppHandle, ports: Option<Vec<String>>) -> Res<()> {
 /// (typing ESC during an install would cancel it on ML30 units).
 ///
 /// DVR monitor: a key typed on the live DVR screen could trigger a DVR
-/// action, so broadcasts skip monitored devices, and input aimed at one
-/// stops its monitor first (which sends ESC ahead of the key).
+/// action, so a monitored unit with its keys locked receives nothing, whether
+/// the key was typed in its own terminal or broadcast. Its port is returned
+/// in the second list so the terminal can say it is locked. Once the operator
+/// unlocks its keys, input goes straight to the DVR screen and the monitor
+/// keeps running.
 fn input_targets(
     st: &AppState,
     port: Option<&str>,
     broadcast: bool,
-) -> Vec<crate::device::DeviceHandle> {
-    let targets: Vec<_> = st
+) -> (Vec<crate::device::DeviceHandle>, Vec<String>) {
+    let (locked, targets): (Vec<_>, Vec<_>) = st
         .devices
         .handles()
         .into_iter()
         .filter(|h| broadcast || Some(h.port.as_str()) == port)
         .filter(|h| h.state() != DeviceState::Staging)
-        .collect();
-    if broadcast {
-        return targets
-            .into_iter()
-            .filter(|h| !st.dvr.is_monitoring(&h.port))
-            .collect();
-    }
-    stop_dvr_for_input(st, &targets);
-    targets
+        .partition(|h| st.dvr.is_locked(&h.port));
+    (targets, locked.into_iter().map(|h| h.port.clone()).collect())
 }
 
-/// Stop the DVR monitor on ports that are about to receive operator input.
+/// Stop the DVR monitor on ports a quick command is about to be sent to.
 fn stop_dvr_for_input(st: &AppState, targets: &[crate::device::DeviceHandle]) {
     let monitored: Vec<String> = targets
         .iter()
@@ -116,24 +112,38 @@ fn stop_dvr_for_input(st: &AppState, targets: &[crate::device::DeviceHandle]) {
         .map(|h| h.port.clone())
         .collect();
     if !monitored.is_empty() {
-        st.dvr.stop(&st.app, Some(&monitored), "keys typed to the unit");
+        st.dvr.stop(&st.app, Some(&monitored), "command sent to the unit");
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputResult {
+    /// Devices the keys were written to.
+    pub sent: usize,
+    /// Ports that would have received them but are locked by the DVR monitor.
+    pub locked: Vec<String>,
 }
 
 /// Raw keyboard data from a terminal (xterm.js `onData`).
 #[tauri::command]
-pub fn send_input(st: State<'_, AppState>, data: String, port: Option<String>) -> Res<usize> {
+pub fn send_input(st: State<'_, AppState>, data: String, port: Option<String>) -> Res<InputResult> {
     let k = keyboard::translate(&data);
     let broadcast = st.settings.lock().unwrap().broadcast || port.is_none();
-    let targets = input_targets(&st, port.as_deref(), broadcast);
+    let (targets, locked) = input_targets(&st, port.as_deref(), broadcast);
     if !k.bytes.is_empty() {
         for h in &targets {
             h.write_nowait(&k.bytes, std::time::Duration::ZERO)?;
+            if st.dvr.is_unlocked(&h.port) {
+                st.dvr.note_input(&st.app, &h.port, &k.names.join(" "));
+            }
         }
     }
     let staging = st.run_active.load(std::sync::atomic::Ordering::Relaxed);
-    let where_ = if targets.is_empty() {
-        if staging {
+    let mut where_ = if targets.is_empty() {
+        if !locked.is_empty() {
+            "nothing sent".to_string()
+        } else if staging {
             "no idle devices (run in progress)".to_string()
         } else {
             "no connected devices".to_string()
@@ -143,8 +153,14 @@ pub fn send_input(st: State<'_, AppState>, data: String, port: Option<String>) -
     } else {
         targets[0].port.clone()
     };
+    if !locked.is_empty() {
+        where_.push_str(&format!(" ({} locked by the DVR monitor)", locked.join(", ")));
+    }
     logger::input("keyboard", format!("{} → {where_}", k.names.join(" ")));
-    Ok(targets.len())
+    Ok(InputResult {
+        sent: targets.len(),
+        locked,
+    })
 }
 
 /// A quick or maintenance command from the table.
@@ -164,6 +180,8 @@ pub fn run_command(
         // "All devices" skips DVR-monitored units; named ports stop their monitor.
         .filter(|h| ports.is_some() || !st.dvr.is_monitoring(&h.port))
         .collect();
+    // Quick commands leave the DVR screen on purpose: they stop the monitor
+    // even when its keys are unlocked.
     stop_dvr_for_input(&st, &targets);
     if targets.is_empty() {
         return Err("No idle connected devices.".into());
@@ -556,7 +574,7 @@ pub fn export_tracker(app: AppHandle) -> Res<()> {
     app.dialog()
         .file()
         .set_title("Export tracker CSV")
-        .set_file_name("tracker_log.csv")
+        .set_file_name(crate::tracker::FILE_NAME)
         .add_filter("CSV", &["csv"])
         .save_file(move |file| {
             let Some(dest) = file.and_then(|f| f.into_path().ok()) else {
@@ -571,32 +589,112 @@ pub fn export_tracker(app: AppHandle) -> Res<()> {
     Ok(())
 }
 
-/// Choose where the live tracker CSV is written (L-2; open question 2).
+// ---- log files (Logs view file picker) ---------------------------------------------------
+
+/// The current file of a log type: `app`, `dev`, `dvr` or `power`, and
+/// whether it is still being written.
+fn log_kind_path(app: &AppHandle, kind: &str) -> Res<(PathBuf, bool)> {
+    let st = app.state::<AppState>();
+    let dir = logs_folder(&st);
+    Ok(match kind {
+        "app" => (logger::path().ok_or("no log file")?, true),
+        "dev" => (dir.join(devlog::FILE_NAME), devlog::enabled()),
+        "dvr" => (dvr::log_path(app), st.dvr.any_monitoring()),
+        "power" => (
+            dir.join(crate::power::STATE_LOG_FILE),
+            st.settings.lock().unwrap().power_supply,
+        ),
+        _ => return Err(format!("unknown log: {kind}")),
+    })
+}
+
+/// One file of a log type, by name (only the log's own files).
+fn log_file(app: &AppHandle, kind: &str, name: &str) -> Res<PathBuf> {
+    let (path, live) = log_kind_path(app, kind)?;
+    logger::log_files(&path, live)
+        .into_iter()
+        .find(|f| f.name == name)
+        .map(|f| PathBuf::from(f.path))
+        .ok_or_else(|| format!("No log file named {name}"))
+}
+
+/// The log's files that exist (`.log`, `.log.1`, `.log.2`), newest first.
 #[tauri::command]
-pub fn choose_tracker_location(app: AppHandle) -> Res<()> {
+pub fn list_log_files(app: AppHandle, kind: String) -> Res<Vec<logger::LogFile>> {
+    let (path, live) = log_kind_path(&app, &kind)?;
+    Ok(logger::log_files(&path, live))
+}
+
+/// The text of one log file (its last 2 MiB if larger).
+#[tauri::command]
+pub fn read_log_file(app: AppHandle, kind: String, name: String) -> Res<String> {
+    logger::read_tail(&log_file(&app, &kind, &name)?)
+}
+
+/// Open one log file in the default app.
+#[tauri::command]
+pub fn open_log_file(app: AppHandle, kind: String, name: String) -> Res<()> {
+    let path = log_file(&app, &kind, &name)?;
+    app.opener()
+        .open_path(path.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+// ---- DVR results CSV (Database → DVR) ------------------------------------------------
+
+#[tauri::command]
+pub fn get_dvr_results(app: AppHandle) -> dvr::DvrResults {
+    app.state::<AppState>().dvr.results(&app)
+}
+
+#[tauri::command]
+pub fn clear_dvr_results(app: AppHandle) -> Res<()> {
+    app.state::<AppState>().dvr.clear_results(&app)
+}
+
+#[tauri::command]
+pub fn export_dvr_results(app: AppHandle) -> Res<()> {
     let app2 = app.clone();
     app.dialog()
         .file()
-        .set_title("Tracker CSV location")
-        .set_file_name("tracker_log.csv")
+        .set_title("Export DVR results CSV")
+        .set_file_name(dvr::RESULTS_FILE)
         .add_filter("CSV", &["csv"])
         .save_file(move |file| {
             let Some(dest) = file.and_then(|f| f.into_path().ok()) else {
                 return;
             };
-            let st = app2.state::<AppState>();
-            let r = st
-                .with_settings(|s| {
-                    s.tracker_path = Some(dest.to_string_lossy().into_owned());
-                    Ok(())
-                })
-                .and_then(|_| st.tracker_path_changed());
-            match r {
-                Ok(()) => logger::info("tracker", format!("Tracker CSV now at {}", dest.display())),
-                Err(e) => logger::error("tracker", e),
+            match app2.state::<AppState>().dvr.export_results(&app2, &dest) {
+                Ok(()) => logger::info("dvr", format!("DVR results exported to {}", dest.display())),
+                Err(e) => logger::error("dvr", format!("DVR results export failed: {e}")),
             }
         });
     Ok(())
+}
+
+/// Choose the folder the records (tracker and DVR results CSVs) are written to.
+#[tauri::command]
+pub fn choose_records_folder(app: AppHandle) -> Res<()> {
+    let app2 = app.clone();
+    app.dialog()
+        .file()
+        .set_title("Records folder")
+        .pick_folder(move |folder| {
+            let Some(dir) = folder.and_then(|f| f.into_path().ok()) else {
+                return;
+            };
+            let st = app2.state::<AppState>();
+            if let Err(e) = st.set_records_dir(Some(dir.to_string_lossy().into_owned())) {
+                logger::error("app", e);
+            }
+        });
+    Ok(())
+}
+
+/// Go back to the shared default records folder.
+#[tauri::command]
+pub fn reset_records_folder(st: State<'_, AppState>) -> Res<()> {
+    st.set_records_dir(None)
 }
 
 /// Choose the folder the log file is written to.
@@ -624,15 +722,6 @@ pub fn reset_log_folder(st: State<'_, AppState>) -> Res<()> {
     st.set_log_dir(None)
 }
 
-#[tauri::command]
-pub fn reset_tracker_location(st: State<'_, AppState>) -> Res<()> {
-    st.with_settings(|s| {
-        s.tracker_path = None;
-        Ok(())
-    })?;
-    st.tracker_path_changed()
-}
-
 // ---- files / folders / logs ------------------------------------------------------------
 
 #[tauri::command]
@@ -640,10 +729,12 @@ pub fn open_path(app: AppHandle, which: String) -> Res<()> {
     let st = app.state::<AppState>();
     let path = match which.as_str() {
         "data" => st.data_dir.clone(),
+        "logs" => logs_folder(&st),
+        "records" => records_folder(&st)?,
         "log" => logger::path().ok_or("no log file")?,
         "devlog" => devlog::path().ok_or("The dev log is not being recorded.")?,
         "tracker" => st.tracker.path(),
-        "dvr" => dvr_folder(&app)?,
+        "dvrResults" => st.dvr.ensure_results_file(&app)?,
         _ => return Err("unknown target".into()),
     };
     app.opener()
@@ -658,7 +749,8 @@ pub fn reveal_path(app: AppHandle, which: String) -> Res<()> {
         "log" => logger::path().ok_or("no log file")?,
         "devlog" => devlog::path().ok_or("The dev log is not being recorded.")?,
         "tracker" => st.tracker.path(),
-        "dvr" => dvr_folder(&app)?,
+        "dvrLog" => dvr::log_path(&app),
+        "dvrResults" => st.dvr.ensure_results_file(&app)?,
         _ => st.data_dir.clone(),
     };
     app.opener()
@@ -779,9 +871,14 @@ pub fn power_stop_cycle(app: AppHandle) -> Res<()> {
 //
 // Results arrive in `state://dvr` and `dvr://change`.
 
-/// `<log folder>/dvr`, created if missing.
-fn dvr_folder(app: &AppHandle) -> Res<PathBuf> {
-    let dir = dvr::folder(app);
+/// The folder of the `.log` files.
+fn logs_folder(st: &AppState) -> PathBuf {
+    logger::dir().unwrap_or_else(|| st.data_dir.clone())
+}
+
+/// The folder of the record-keeping CSVs, created if missing.
+fn records_folder(st: &AppState) -> Res<PathBuf> {
+    let dir = st.records_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
     Ok(dir)
 }
@@ -806,6 +903,12 @@ pub fn dvr_capture_once(app: AppHandle, port: String) -> Res<()> {
     app.state::<AppState>().dvr.start(&app, &[port], true)
 }
 
+/// Unlock (or lock again) operator keys on a monitored port.
+#[tauri::command]
+pub fn dvr_set_unlocked(app: AppHandle, port: String, unlocked: bool) -> Res<()> {
+    app.state::<AppState>().dvr.set_unlocked(&app, &port, unlocked)
+}
+
 #[tauri::command]
 pub fn get_dvr(st: State<'_, AppState>) -> Vec<DvrView> {
     st.dvr.views()
@@ -816,4 +919,66 @@ pub fn get_dvr(st: State<'_, AppState>) -> Vec<DvrView> {
 pub fn clear_dvr(app: AppHandle, port: Option<String>) -> Res<()> {
     app.state::<AppState>().dvr.clear(&app, port.as_deref());
     Ok(())
+}
+
+// ---- records backup (Settings → Files → Backups) -----------------------------------------
+//
+// Settings live in `backup-settings.json` in the records folder; results
+// arrive as `state://backup`. Commands that touch the network folder are
+// async, so a slow share never blocks the window.
+
+#[tauri::command]
+pub fn set_backup_enabled(app: AppHandle, on: bool) -> Res<()> {
+    app.state::<AppState>().backup.set_enabled(&app, on)
+}
+
+/// Pick the network folder (the Windows picker accepts a typed UNC path).
+#[tauri::command]
+pub fn choose_backup_folder(app: AppHandle) -> Res<()> {
+    let app2 = app.clone();
+    let mut dialog = app.dialog().file().set_title("Backup network folder");
+    let st = app.state::<AppState>();
+    if let Some(p) = crate::backup::Backup::settings(&st).path() {
+        dialog = dialog.set_directory(p);
+    }
+    dialog.pick_folder(move |folder| {
+        let Some(dir) = folder.and_then(|f| f.into_path().ok()) else {
+            return;
+        };
+        let st = app2.state::<AppState>();
+        if let Err(e) = st.backup.set_path(&app2, Some(dir.to_string_lossy().into_owned())) {
+            logger::error("backup", e);
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn clear_backup_folder(app: AppHandle) -> Res<()> {
+    app.state::<AppState>().backup.set_path(&app, None)
+}
+
+/// Use `bench-{n}`. Returns a warning (changing nothing) if that folder holds
+/// another PC's backup, unless `force`.
+#[tauri::command]
+pub async fn set_backup_bench(app: AppHandle, n: u32, force: bool) -> Res<Option<String>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AppState>().backup.set_bench(&app, n, force)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Reachable and writable? Returns a message for the operator.
+#[tauri::command]
+pub async fn test_backup_folder(app: AppHandle) -> Res<String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().backup.test(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Start a backup now (ignores the schedule and backoff).
+#[tauri::command]
+pub fn backup_now(app: AppHandle) -> Res<()> {
+    app.state::<AppState>().backup.start(&app)
 }

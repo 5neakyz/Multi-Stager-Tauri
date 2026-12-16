@@ -1,6 +1,6 @@
 [package]
 name = "tauri-multi-stager"
-version = "1.6.0"
+version = "1.7.0"
 description = "Multi-Stager: stage multiple ML telematics units over serial (XMODEM-1K)"
 authors = ["5neakyz"]
 edition = "2024"
@@ -33,9 +33,15 @@ csv = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # Terminal bytes over IPC
 base64 = "0.22"
+# Records backup zip (pure Rust deflate)
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "2"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 tempfile = "3"

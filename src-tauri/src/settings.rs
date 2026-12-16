@@ -126,8 +126,13 @@ pub struct Settings {
     /// Pre-1.2 settings stored only a count; read once to build the list.
     #[serde(rename = "simulatorCount", skip_serializing)]
     pub legacy_simulator_count: Option<u8>,
-    /// Custom tracker CSV path; `None` = `tracker_log.csv` in the shared log folder (ProgramData).
-    pub tracker_path: Option<String>,
+    /// Pre-1.7 custom tracker CSV path. Read once: its folder becomes the
+    /// records folder (see [`Settings::from_json`]).
+    #[serde(rename = "trackerPath", skip_serializing)]
+    pub legacy_tracker_path: Option<String>,
+    /// Custom records folder (tracker and DVR results CSVs); `None` = the
+    /// shared default (ProgramData).
+    pub records_dir: Option<String>,
     /// Custom log folder; `None` = the shared default (ProgramData).
     pub log_dir: Option<String>,
     /// Settings → General: show the Maintenance view in the activity bar.
@@ -192,7 +197,8 @@ impl Default for Settings {
             simulated_devices: sim::default_devices(4),
             simulator_speed: SimSpeed::Realistic,
             legacy_simulator_count: None,
-            tracker_path: None,
+            legacy_tracker_path: None,
+            records_dir: None,
             log_dir: None,
             show_maintenance: true,
             show_logs: true,
@@ -230,6 +236,16 @@ impl Settings {
                 .is_some_and(|v| v.get("simulatedDevices").is_some());
             if !has_list {
                 s.simulated_devices = sim::default_devices(n.max(1));
+            }
+        }
+        // Old files could point the tracker CSV anywhere: keep the records
+        // in that folder. (State copies a differently named file in.)
+        if s.records_dir.is_none() {
+            if let Some(p) = s.legacy_tracker_path.as_deref().filter(|p| !p.trim().is_empty()) {
+                s.records_dir = Path::new(p)
+                    .parent()
+                    .filter(|d| !d.as_os_str().is_empty())
+                    .map(|d| d.to_string_lossy().into_owned());
             }
         }
         s.repair();
@@ -315,6 +331,7 @@ impl Settings {
             behaviour: sim::SimBehaviour::Normal,
             imei: sim::random_imei(),
             dvr: sim::SimDvr::Fitted,
+            dvr_storage: Default::default(),
         });
         self.repair_sim_devices();
         Ok(id)
@@ -391,11 +408,11 @@ impl Settings {
         id
     }
 
-    /// Tracker CSV: the custom path if set, else `tracker_log.csv` in `default_dir`.
-    pub fn tracker_file(&self, default_dir: &Path) -> PathBuf {
-        match &self.tracker_path {
+    /// Records folder: the custom one if set, else `default_dir`.
+    pub fn records_folder(&self, default_dir: &Path) -> PathBuf {
+        match &self.records_dir {
             Some(p) if !p.trim().is_empty() => PathBuf::from(p),
-            _ => default_dir.join(crate::tracker::FILE_NAME),
+            _ => default_dir.to_path_buf(),
         }
     }
 
@@ -535,6 +552,18 @@ mod tests {
         // Out-of-range silence periods are clamped on load.
         let s = Settings::from_json(r#"{"autoSilenceSecs":0}"#).unwrap();
         assert_eq!(s.auto_silence_secs, AUTO_SILENCE_MIN);
+    }
+
+    #[test]
+    fn legacy_tracker_path_becomes_records_folder() {
+        let s = Settings::from_json(r#"{"trackerPath":"D:\\shared\\tracker.csv"}"#).unwrap();
+        assert_eq!(s.records_dir.as_deref(), Some("D:\\shared"));
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("trackerPath"));
+        // An explicit records folder wins over the old tracker path.
+        let s = Settings::from_json(r#"{"trackerPath":"D:\\a\\t.csv","recordsDir":"E:\\r"}"#)
+            .unwrap();
+        assert_eq!(s.records_dir.as_deref(), Some("E:\\r"));
     }
 
     #[test]

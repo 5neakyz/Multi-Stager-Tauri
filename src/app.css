@@ -346,6 +346,14 @@ input[type='checkbox']:disabled {
   flex: 1;
 }
 
+/* Logs view: log lines and their toolbar in a centred column, easier to read
+   on a wide window. The scroll area itself stays full width. */
+.log-col {
+  width: 100%;
+  max-width: 1100px;
+  margin: 0 auto;
+}
+
 .view-title {
   display: flex;
   align-items: center;
@@ -475,6 +483,14 @@ table.grid td {
 }
 table.grid tbody tr:hover {
   background: var(--bg-hover);
+}
+/* Spacers standing in for rows outside the view (virtualRows.svelte.ts). */
+table.grid tr.spacer-row td {
+  padding: 0;
+  border: 0;
+}
+table.grid tbody tr.spacer-row:hover {
+  background: none;
 }
 
 .selectable {

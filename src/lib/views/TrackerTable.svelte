@@ -1,10 +1,12 @@
 <script lang="ts">
-  // Tracker CSV as a sortable table (P-24, P-26, N-13). Rows come from Rust
-  // (state://tracker), which owns the file and the upsert rules.
+  // Database → Tracker: the tracker CSV as a sortable table (P-24, P-26,
+  // N-13). Rows come from Rust (state://tracker), which owns the file and the
+  // upsert rules.
   import { api } from '$lib/api';
   import { app } from '$lib/state/app.svelte';
   import { confirm, ui } from '$lib/state/ui.svelte';
   import type { TrackerRow } from '$lib/types';
+  import { VirtualRows, naturalCompare } from '$lib/virtualRows.svelte';
 
   const cols: { key: keyof TrackerRow; label: string }[] = [
     { key: 'dateTime', label: 'Date Time' },
@@ -16,6 +18,11 @@
     { key: 'serverConnection', label: 'Server Connection' },
     { key: 'gprs', label: 'GPRS' },
     { key: 'gps', label: 'GPS' },
+    { key: 'fwVersion', label: 'FW Version' },
+    { key: 'btName', label: 'BT Name' },
+    { key: 'numSats', label: 'Num Sats' },
+    { key: 'stageResult', label: 'Stage Result' },
+    { key: 'timeToPass', label: 'Time To Pass (s)' },
   ];
 
   const rows = $derived.by(() => {
@@ -25,10 +32,14 @@
       ? app.tracker.filter((r) => Object.values(r).some((v) => v.toLowerCase().includes(q)))
       : app.tracker;
     return [...filtered].sort((a, b) => {
-      const c = a[key].localeCompare(b[key], undefined, { numeric: true });
+      const c = naturalCompare(a[key], b[key]);
       return desc ? -c : c;
     });
   });
+
+  // Only the rows in view are drawn (the live file can hold ~50,000 rows).
+  const vr = new VirtualRows();
+  const win = $derived(vr.window(rows.length));
 
   function sortBy(key: keyof TrackerRow) {
     ui.trackerSort =
@@ -40,7 +51,9 @@
     if (key === 'serverConnection' || key === 'gprs')
       return l === 'connected' ? 'v-pass' : l === 'trying' ? 'v-warn' : l === 'n/a' ? 'dim' : 'v-fail';
     if (key === 'gps') return l === 'true' ? 'v-pass' : l === 'false' ? 'v-fail' : 'dim';
-    return v === 'N/A' ? 'dim' : '';
+    if (key === 'stageResult')
+      return l === 'passed' ? 'v-pass' : l === 'staged' ? 'v-warn' : l === 'failed' || l === 'cancelled' ? 'v-fail' : 'dim';
+    return v === 'N/A' || v === '' ? 'dim' : '';
   }
 
   async function clear() {
@@ -54,8 +67,7 @@
   }
 </script>
 
-<div class="view-title">
-  <span>Tracker</span>
+<div class="toolbar">
   <span class="badge">{app.tracker.length} unit(s)</span>
   <span class="spacer"></span>
   <input
@@ -79,14 +91,15 @@
 
 <div class="path muted mono selectable" title="Live tracker file">{app.trackerPath}</div>
 
-<div class="table">
+<div class="table" bind:clientHeight={vr.viewport} onscroll={vr.onscroll}>
   {#if app.tracker.length === 0}
     <div class="empty">
       <i class="codicon codicon-table"></i>
       <div>No units tracked yet.</div>
       <div class="muted">
         After a run, every unit's Production Test Screen is recorded here — one row per IMEI,
-        upgraded when the unit later connects to the server.
+        upgraded when the unit later connects to the server, and marked Passed once all its
+        checks are green.
       </div>
     </div>
   {:else}
@@ -104,13 +117,15 @@
         </tr>
       </thead>
       <tbody>
-        {#each rows as r (r.imei)}
-          <tr>
+        {#if win.top}<tr class="spacer-row" style="height: {win.top}px"><td colspan={cols.length}></td></tr>{/if}
+        {#each rows.slice(win.start, win.end) as r, i (r.imei)}
+          <tr use:vr.measure={i === 0}>
             {#each cols as c (c.key)}
               <td class="{c.key === 'dateTime' ? '' : 'mono'} {cls(c.key, r[c.key])}">{r[c.key]}</td>
             {/each}
           </tr>
         {/each}
+        {#if win.bottom}<tr class="spacer-row" style="height: {win.bottom}px"><td colspan={cols.length}></td></tr>{/if}
       </tbody>
     </table>
   {/if}
@@ -132,7 +147,16 @@
     overflow: auto;
     border-top: 1px solid var(--border);
   }
-  .view-title :global(.codicon) {
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 20px 6px;
+  }
+  .spacer {
+    flex: 1;
+  }
+  .toolbar :global(.codicon) {
     font-size: 16px;
   }
 </style>

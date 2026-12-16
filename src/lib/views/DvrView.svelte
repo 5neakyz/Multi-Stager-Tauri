@@ -1,13 +1,18 @@
 <script lang="ts">
   // DVR Monitor (Settings → Dev → Enable DVR monitor). Rust parks a unit on
-  // its DVR Commissioning screen (ESC 9 e o), records every change to a CSV
-  // and a log, and checks each power-on. This view shows `state://dvr` and the
-  // `dvr://change` lines. It is read-only on purpose: the DVR screen's own
-  // action keys (shutdown, decommission, …) are never offered here.
+  // its DVR Commissioning screen (ESC 9 e o), records every change to a log,
+  // and runs the production check on each power-on: Connected + storage
+  // reported (cameras are shown but not judged; they are tested in service).
+  // Each PASS goes to dvr_records.csv. This view shows `state://dvr`, the
+  // `dvr://change` lines and the bench supply's live readings. It offers no
+  // DVR action buttons: to commission or decommission, the operator unlocks
+  // the keys and types on the unit's terminal.
   import { onDestroy } from 'svelte';
   import { api } from '$lib/api';
+  import { amps, volts } from '$lib/format';
   import { app, isRunning } from '$lib/state/app.svelte';
-  import type { DvrCamera, DvrChange, DvrView, DeviceView } from '$lib/types';
+  import { unlockDvrKeys } from '$lib/dvrKeys';
+  import type { DvrCamera, DvrChange, DvrSnapshot, DvrView, DeviceView } from '$lib/types';
 
   const TIMELINE_LIMIT = 300;
 
@@ -18,6 +23,9 @@
   const byPort = $derived(new Map(app.dvr.map((d) => [d.port, d])));
   const cards = $derived(app.devices.map((dev) => ({ dev, dvr: byPort.get(dev.port) ?? null })));
   const power = $derived(app.dvr.find((d) => d.power !== null) ?? null);
+  // Live supply readings (Settings → Dev → Power supply).
+  const supply = $derived(app.settings.powerSupply ? app.power : null);
+  const benchOn = $derived(power?.power ?? supply?.output ?? null);
   const running = $derived(isRunning());
   const canStart = (dev: DeviceView, d: DvrView | null) =>
     dev.state === 'ready' && !d?.monitoring && !running;
@@ -54,9 +62,21 @@
     error: 'Error',
   };
 
+  const pendingUid = (c: DvrCamera) => !c.uid || /^0+$/.test(c.uid);
   function camTone(c: DvrCamera) {
     if (!c.detected) return 'off';
-    return c.status === '03' && c.err === '00' ? 'ok' : 'bad';
+    if (c.status === '03' && c.err === '00') return 'ok';
+    return pendingUid(c) ? 'pending' : 'bad';
+  }
+  /** "1000GB" → true; "Not reported by DVR" → false (same rule as Rust). */
+  const storageOk = (s: DvrSnapshot) => {
+    const m = /\b(\d+)\s*(GB|TB)\b/i.exec(s.storage ?? '');
+    return !!m && Number(m[1]) > 0;
+  };
+
+  function toggleKeys(d: DvrView) {
+    if (d.unlocked) api.dvrSetUnlocked(d.port, false);
+    else unlockDvrKeys(d.port);
   }
   function camTitle(c: DvrCamera) {
     if (!c.detected) return `${c.pos}: camera not detected`;
@@ -80,16 +100,29 @@
   <button class="btn secondary small" disabled={!monitoring} onclick={() => api.dvrStop()}>
     <i class="codicon codicon-debug-stop"></i> Stop all
   </button>
-  <button class="btn secondary small" onclick={() => api.openPath('dvr')} title="CSV and log of each session">
-    <i class="codicon codicon-folder-opened"></i> Open log folder
+  <button class="btn secondary small" onclick={() => api.revealPath('dvrLog')} title="Show dvr-monitor.log in the logs folder">
+    <i class="codicon codicon-folder-opened"></i> Show log file
   </button>
 </div>
 
 <div class="body">
-  {#if power}
-    <div class="power" class:on={power.power} class:off={power.power === false}>
+  {#if power || supply}
+    <div class="power" class:on={benchOn === true} class:off={benchOn === false}>
       <i class="codicon codicon-zap"></i>
-      Bench power {power.power ? 'ON' : 'OFF'}{power.cycle ? ` · cycle ${power.cycle}` : ''}
+      <span>
+        Bench power {benchOn === null ? 'unknown' : benchOn ? 'ON' : 'OFF'}{power?.cycle
+          ? ` · cycle ${power.cycle}`
+          : ''}
+      </span>
+      {#if supply?.reading}
+        <span class="meter mono" title="Measured at the supply output, about once a second">
+          {volts(supply.reading.millivolts)} · <b>{amps(supply.reading.milliamps)}</b>
+        </span>
+      {:else if supply?.readingError}
+        <span class="meter muted" title={supply.readingError}>no supply readings</span>
+      {:else if supply && !app.settings.power.port}
+        <span class="meter muted">choose the supply's port in Power Supply for readings</span>
+      {/if}
     </div>
   {/if}
 
@@ -109,6 +142,20 @@
           {a.text}
         </span>
         <span class="spacer"></span>
+        {#if d?.monitoring && !d.once}
+          <button
+            class="btn small"
+            class:secondary={!d.unlocked}
+            class:warn={d.unlocked}
+            title={d.unlocked
+              ? 'Typed keys go to the DVR screen. Click to lock them again.'
+              : 'Typed keys are blocked so they cannot trigger DVR actions. Click to unlock (commission / decommission).'}
+            onclick={() => toggleKeys(d)}
+          >
+            <i class="codicon {d.unlocked ? 'codicon-unlock' : 'codicon-lock'}"></i>
+            {d.unlocked ? 'Keys unlocked' : 'Keys locked'}
+          </button>
+        {/if}
         {#if d?.monitoring}
           <button class="btn small danger" onclick={() => api.dvrStop([dev.port])}>
             <i class="codicon codicon-debug-stop"></i> Stop
@@ -154,6 +201,16 @@
           </div>
         {:else}
           <div class="grid">
+            <div class="cell wide">
+              <div class="label">Storage <span class="muted">· decides the pass</span></div>
+              <div class="value storage" class:ok={storageOk(snap)} class:waiting={!storageOk(snap)}>
+                <span class="mono">{snap.storage ?? '—'}</span>
+              </div>
+            </div>
+            <div class="cell">
+              <div class="label">Analog hub</div>
+              <div class="value">{snap.analogHub ?? '—'}</div>
+            </div>
             <div class="cell">
               <div class="label">DVR type</div>
               <div class="value">{snap.dvrType ? `${snap.dvrType[0]} (${snap.dvrType[1]})` : '—'}</div>
@@ -203,12 +260,15 @@
           </div>
         {/if}
 
+        <div class="label">Cameras <span class="muted">· info only, not part of the pass (tested in service)</span></div>
         <div class="cams" aria-label="Camera slots">
           {#each snap.cameras as c (c.pos)}
             <div class="cam {camTone(c)}" title={camTitle(c)}>
               <i class="codicon codicon-device-camera-video"></i>
               <span class="cam-pos">{c.pos}</span>
-              <span class="cam-state mono">{c.detected ? `${c.status} / ${c.err}` : '—'}</span>
+              <span class="cam-state mono">
+                {c.detected ? (camTone(c) === 'pending' ? 'pending' : `${c.status} / ${c.err}`) : '—'}
+              </span>
             </div>
           {/each}
         </div>
@@ -218,7 +278,7 @@
 
       {#if d?.check && d.monitoring}
         <div class="check" class:pass={d.check.passed === true} class:fail={d.check.passed === false}>
-          <span class="label">Pass check · {d.check.label}</span>
+          <span class="label">Production check · {d.check.label}</span>
           {#if d.check.passed === null}
             <span>waiting · closes in {countdown(d.check.endsAt)}</span>
           {:else if d.check.passed}
@@ -230,7 +290,7 @@
       {/if}
 
       {#if d?.file}
-        <div class="file muted">
+        <div class="file muted" title="DVR monitor log (all ports). Each PASS is also saved to dvr_records.csv in the records folder.">
           <i class="codicon codicon-file"></i>
           <code class="selectable">{d.file}</code>
         </div>
@@ -283,6 +343,25 @@
   }
   .power.on {
     color: var(--pass-fg);
+  }
+  .meter {
+    margin-left: 8px;
+    color: var(--fg-strong);
+  }
+  .btn.warn {
+    border-color: var(--warn);
+    color: var(--warn-fg);
+    background: color-mix(in srgb, var(--warn) 18%, transparent);
+  }
+  .storage .mono {
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .storage.ok .mono {
+    color: var(--pass-fg);
+  }
+  .storage.waiting .mono {
+    color: var(--warn-fg);
   }
   .card {
     border: 1px solid var(--border-strong);
@@ -441,6 +520,10 @@
     border-color: var(--pass);
     color: var(--pass-fg);
     background: color-mix(in srgb, var(--pass) 14%, transparent);
+  }
+  .cam.pending {
+    border-color: var(--warn);
+    color: var(--warn-fg);
   }
   .cam.bad {
     border-color: var(--fail);

@@ -579,6 +579,7 @@ fn slot_loop(
                 d.verified = true;
                 d.units_passed += 1;
             });
+            st.stage_passed(port);
             *awaiting = None;
         }
     };
@@ -739,6 +740,14 @@ fn stage_unit(
         let mut s = s.lock().unwrap();
         s.forget_unit();
         s.fields.imei = Some(imei.to_string());
+    }
+    if let Some(s) = st.devices.shared(port) {
+        // Time To Pass counts from the first attempt.
+        let mut s = s.lock().unwrap();
+        let retry = attempt > 1 && s.stage.as_ref().is_some_and(|r| r.imei.as_deref() == Some(imei));
+        if !retry {
+            s.stage = Some(crate::device::StageRecord::start(Some(imei.to_string()), Instant::now()));
+        }
     }
     tracker.device(port, true, |d| {
         d.reset_unit();
@@ -997,6 +1006,7 @@ mod tests {
             behaviour: sim::SimBehaviour::OnBattery,
             imei: "351234567890961".into(),
             dvr: sim::SimDvr::Fitted,
+            dvr_storage: Default::default(),
         });
         let devices = DeviceManager::default();
         let h = devices.open("SIM96", Arc::new(Null)).unwrap();

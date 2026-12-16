@@ -6,7 +6,11 @@ import { invoke } from '@tauri-apps/api/core';
 import type {
   AppSnapshot,
   CommandId,
+  DvrResults,
+  LogFile,
+  LogKind,
   DvrView,
+  InputResult,
   PortInfo,
   PowerConfig,
   SettingsPatch,
@@ -15,7 +19,15 @@ import type {
 } from './types';
 import { notifyError } from './state/notify.svelte';
 
-type PathTarget = 'data' | 'log' | 'tracker' | 'devlog' | 'dvr';
+type PathTarget =
+  | 'data'
+  | 'logs'
+  | 'records'
+  | 'log'
+  | 'tracker'
+  | 'devlog'
+  | 'dvrLog'
+  | 'dvrResults';
 
 /** Invoke and surface failures as a notification (returns undefined on error). */
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T | undefined> {
@@ -36,7 +48,7 @@ export const api = {
   disconnect: (ports?: string[]) => call<void>('disconnect', { ports }),
   probe: (ports?: string[]) => call<void>('probe', { ports }),
 
-  sendInput: (data: string, port?: string) => call<number>('send_input', { data, port }),
+  sendInput: (data: string, port?: string) => call<InputResult>('send_input', { data, port }),
   runCommand: (id: CommandId, ports?: string[]) => call<number>('run_command', { id, ports }),
 
   getTerminalHistory: (port: string) =>
@@ -66,14 +78,17 @@ export const api = {
 
   clearTracker: () => call<void>('clear_tracker'),
   exportTracker: () => call<void>('export_tracker'),
-  chooseTrackerLocation: () => call<void>('choose_tracker_location'),
-  resetTrackerLocation: () => call<void>('reset_tracker_location'),
+  chooseRecordsFolder: () => call<void>('choose_records_folder'),
+  resetRecordsFolder: () => call<void>('reset_records_folder'),
   chooseLogFolder: () => call<void>('choose_log_folder'),
   resetLogFolder: () => call<void>('reset_log_folder'),
 
   openPath: (which: PathTarget) => call<void>('open_path', { which }),
   revealPath: (which: PathTarget) => call<void>('reveal_path', { which }),
   clearLogs: () => call<void>('clear_logs'),
+  listLogFiles: (kind: LogKind) => call<LogFile[]>('list_log_files', { kind }),
+  readLogFile: (kind: LogKind, name: string) => call<string>('read_log_file', { kind, name }),
+  openLogFile: (kind: LogKind, name: string) => call<void>('open_log_file', { kind, name }),
   clearDevLog: () => call<void>('clear_dev_log'),
   setDevLogRecording: (on: boolean) => call<void>('set_dev_log_recording', { on }),
 
@@ -89,6 +104,20 @@ export const api = {
   dvrStart: (ports: string[]) => call<void>('dvr_start', { ports }),
   dvrStop: (ports?: string[]) => call<void>('dvr_stop', { ports }),
   dvrCaptureOnce: (port: string) => call<void>('dvr_capture_once', { port }),
+  dvrSetUnlocked: (port: string, unlocked: boolean) =>
+    call<void>('dvr_set_unlocked', { port, unlocked }),
   getDvr: () => call<DvrView[]>('get_dvr'),
   clearDvr: (port?: string) => call<void>('clear_dvr', { port }),
+  getDvrResults: () => call<DvrResults>('get_dvr_results'),
+  clearDvrResults: () => call<void>('clear_dvr_results'),
+  exportDvrResults: () => call<void>('export_dvr_results'),
+
+  setBackupEnabled: (on: boolean) => call<void>('set_backup_enabled', { on }),
+  chooseBackupFolder: () => call<void>('choose_backup_folder'),
+  clearBackupFolder: () => call<void>('clear_backup_folder'),
+  /** Resolves to a warning (nothing changed) if the folder holds another PC's backup. */
+  setBackupBench: (n: number, force: boolean) =>
+    call<string | null>('set_backup_bench', { n, force }),
+  testBackupFolder: () => call<string>('test_backup_folder'),
+  backupNow: () => call<void>('backup_now'),
 };

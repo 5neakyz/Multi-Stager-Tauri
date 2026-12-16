@@ -4,8 +4,10 @@
   // bench's program-powersupply.py. Rust owns the supply state
   // (`state://power`); this view shows it and sends requests. The form values
   // are kept in settings so they survive switching views and restarts.
+  // The meter (Rust) reads the measured volts and amps about once a second.
   import { onDestroy } from 'svelte';
   import { api } from '$lib/api';
+  import { amps, volts } from '$lib/format';
   import { app } from '$lib/state/app.svelte';
   import { confirm } from '$lib/state/ui.svelte';
 
@@ -107,6 +109,14 @@
       <div class="out-label">Setpoint</div>
       <div class="out-state mono">{p.setpoint ? `${p.setpoint} V` : '—'}</div>
     </div>
+    <div class="readout" title="Measured at the output (VOUT1?)">
+      <div class="out-label">Measured</div>
+      <div class="out-state mono">{p.reading ? volts(p.reading.millivolts) : '—'}</div>
+    </div>
+    <div class="readout" title="Current draw at the output (IOUT1?), read about once a second">
+      <div class="out-label">Current</div>
+      <div class="out-state mono current">{p.reading ? amps(p.reading.milliamps) : '—'}</div>
+    </div>
     {#if p.cycle}
       <div class="readout">
         <div class="out-label">{phaseLabel}</div>
@@ -126,6 +136,14 @@
     {/if}
     <span class="selectable">{p.message}</span>
   </div>
+  {#if p.readingError}
+    <div class="message error" role="status">
+      <i class="codicon codicon-warning"></i>
+      <span class="selectable">Readings unavailable: {p.readingError} (retrying)</span>
+    </div>
+  {:else if !port}
+    <div class="message muted">Choose the supply's port to see live voltage and current.</div>
+  {/if}
 
   <section>
     <h2>Connection</h2>
@@ -350,8 +368,9 @@
   /* ---- live state ---- */
   .status-card {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 28px;
+    gap: 12px 28px;
     max-width: 736px;
     padding: 14px 16px;
     border: 1px solid var(--border-strong);
@@ -398,7 +417,8 @@
     font-weight: 600;
     color: var(--fg-strong);
   }
-  .on .out-main {
+  .on .out-main,
+  .on .current {
     color: var(--pass);
   }
   .message {

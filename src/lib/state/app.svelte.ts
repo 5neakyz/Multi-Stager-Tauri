@@ -13,11 +13,13 @@ import { listen } from '@tauri-apps/api/event';
 import { api } from '../api';
 import type {
   AppSnapshot,
+  BackupStatus,
   CommandView,
   DevLogEntry,
   DevLogStatus,
   DeviceView,
   DvrChange,
+  DvrResults,
   DvrView,
   LogEntry,
   PathsView,
@@ -41,6 +43,7 @@ export const app = $state({
   dataDir: '',
   logPath: null as string | null,
   trackerPath: '',
+  recordsDir: '',
   settings: null as unknown as Settings,
   steps: [] as StepView[],
   ports: [] as PortInfo[],
@@ -55,6 +58,10 @@ export const app = $state({
   power: null as unknown as PowerView,
   dvr: [] as DvrView[],
   dvrChanges: [] as DvrChange[],
+  /** The DVR results CSV (Database → DVR). */
+  dvrResults: { path: '', rows: [] } as DvrResults,
+  /** Records backup (Settings → Files → Backups). */
+  backup: null as unknown as BackupStatus,
 });
 
 let started = false;
@@ -73,6 +80,9 @@ export async function initApp() {
     listen<PathsView>('state://paths', (e) => {
       app.logPath = e.payload.logPath;
       app.trackerPath = e.payload.trackerPath;
+      app.recordsDir = e.payload.recordsDir;
+      // The tracker may have moved; refresh the DVR results with it.
+      refreshDvrResults();
     }),
     listen<RunView | null>('state://run', (e) => (app.run = e.payload)),
     listen<TrackerRow[]>('state://tracker', (e) => {
@@ -97,6 +107,8 @@ export async function initApp() {
       if (app.dvrChanges.length > DVR_CHANGE_LIMIT)
         app.dvrChanges.splice(0, app.dvrChanges.length - DVR_CHANGE_LIMIT);
     }),
+    listen<BackupStatus>('state://backup', (e) => (app.backup = e.payload)),
+    listen<DvrResults>('state://dvr-results', (e) => (app.dvrResults = e.payload)),
     listen<string | null>('dvr://cleared', (e) => {
       const port = e.payload;
       app.dvrChanges = port ? app.dvrChanges.filter((c) => c.port !== port) : [];
@@ -106,10 +118,16 @@ export async function initApp() {
 
   try {
     applySnapshot(await api.getSnapshot());
+    refreshDvrResults();
     app.ready = true;
   } catch (e) {
     app.error = String(e);
   }
+}
+
+export async function refreshDvrResults() {
+  const r = await api.getDvrResults();
+  if (r) app.dvrResults = r;
 }
 
 function applySnapshot(s: AppSnapshot) {
@@ -117,6 +135,7 @@ function applySnapshot(s: AppSnapshot) {
   app.dataDir = s.dataDir;
   app.logPath = s.logPath;
   app.trackerPath = s.trackerPath;
+  app.recordsDir = s.recordsDir;
   app.settings = s.settings;
   app.steps = s.steps;
   app.ports = s.ports;
@@ -133,6 +152,7 @@ function applySnapshot(s: AppSnapshot) {
   app.commands = s.commands;
   app.power = s.power;
   app.dvr = s.dvr;
+  app.backup = s.backup;
   const knownDvr = new Set(s.dvrChanges.map((c) => c.seq));
   app.dvrChanges = [...s.dvrChanges, ...app.dvrChanges.filter((c) => !knownDvr.has(c.seq))];
 }
@@ -149,4 +169,16 @@ export function readyCount() {
 
 export function isRunning() {
   return app.run?.running ?? false;
+}
+
+/** Why the status bar shows a backup warning, or null (plan §2.9). */
+export function backupWarning(now: number): string | null {
+  const b = app.backup;
+  if (!b?.enabled) return null;
+  if (!b.networkPath) return 'Backups are on but no network folder is set';
+  if (b.consecutiveFailures >= 3)
+    return `The last ${b.consecutiveFailures} backups failed: ${b.lastError ?? 'unknown error'}`;
+  if (b.lastSuccess && now - b.lastSuccess > 24 * 3600 * 1000)
+    return `No successful backup for more than 24 hours${b.lastError ? `: ${b.lastError}` : ''}`;
+  return null;
 }

@@ -170,6 +170,10 @@ fn coordinate(
             let cancel = cancels[&h.port].clone();
             let tracker = tracker.clone();
             std::thread::spawn(move || {
+                // The IMEI on the card may be the previous unit's: the
+                // after-run screen's tracker row claims the record instead.
+                h.shared.lock().unwrap().stage =
+                    Some(crate::device::StageRecord::start(None, Instant::now()));
                 let out = runner::stage_device(&h, &plan, &cancel, &tracker);
                 // Only screens shown after staging may turn the unit green.
                 if out.ok {
@@ -261,6 +265,13 @@ fn record_outcome(
     } else {
         logger::error("stager", line);
     }
+    if let Some(shared) = st.devices.shared(&h.port) {
+        let mut s = shared.lock().unwrap();
+        // Stage Result for the tracker row.
+        s.stage
+            .get_or_insert_with(|| crate::device::StageRecord::start(None, Instant::now()))
+            .finish(out.ok, out.cancelled);
+    }
     // S-5: remember what was pushed to *this* device.
     if out.ok
         && let Some(shared) = st.devices.shared(&h.port)
@@ -321,6 +332,7 @@ pub fn verify_pass(st: &AppState, port: &str) {
     if green {
         logger::info(port, "Passed: all checks green");
         tracker.device(port, true, |d| d.verified = true);
+        st.stage_passed(port);
     }
 }
 

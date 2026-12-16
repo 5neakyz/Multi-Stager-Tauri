@@ -13,13 +13,14 @@
 //! * `parse` – fields the app learned from a screen (IMEI, FW version…),
 //!   only when a value changes.
 //!
-//! Written to `multi-stager-dev.log` next to the main log (rotated each time
-//! it is enabled and at [`MAX_BYTES`]), kept in a ring buffer for the Dev Log
-//! view and streamed as `devlog://entry`.
+//! Written to `multi-stager-dev.log` next to the main log, kept in a ring
+//! buffer for the Dev Log view and streamed as `devlog://entry`. The file
+//! follows the common rotation rule ([`RotatingFile`]): a new file at
+//! the first recording of each launch (later recordings in the same launch
+//! append, each starting with a "Dev log started" header), a new file at
+//! 10 MiB, three files at most.
 
 use std::collections::VecDeque;
-use std::fs::File;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
@@ -29,13 +30,9 @@ use regex::Regex;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
-use crate::logger::{self, Level};
+use crate::logger::{Level, RotatingFile};
 
 pub const FILE_NAME: &str = "multi-stager-dev.log";
-/// Rotate the dev log file when it reaches this size.
-pub const MAX_BYTES: u64 = 10 * 1024 * 1024;
-/// Rotated files kept (`.log.1` … `.log.N`): at most 40 MiB on disk.
-pub const BACKUPS: usize = 3;
 const CAPACITY: usize = 3000;
 pub const EVENT_ENTRY: &str = "devlog://entry";
 pub const EVENT_CLEARED: &str = "devlog://cleared";
@@ -72,8 +69,7 @@ pub struct DevLogEntry {
 struct DevLog {
     enabled: AtomicBool,
     buffer: Mutex<VecDeque<DevLogEntry>>,
-    file: Mutex<Option<(File, u64)>>,
-    path: Mutex<Option<PathBuf>>,
+    file: Mutex<RotatingFile>,
     app: OnceLock<AppHandle>,
     seq: AtomicU64,
 }
@@ -84,8 +80,7 @@ fn devlog() -> &'static DevLog {
     DEVLOG.get_or_init(|| DevLog {
         enabled: AtomicBool::new(false),
         buffer: Mutex::new(VecDeque::with_capacity(CAPACITY)),
-        file: Mutex::new(None),
-        path: Mutex::new(None),
+        file: Mutex::new(RotatingFile::default()),
         app: OnceLock::new(),
         seq: AtomicU64::new(1),
     })
@@ -100,8 +95,8 @@ pub fn enabled() -> bool {
     devlog().enabled.load(Ordering::Relaxed)
 }
 
-/// Start recording into `dir` (a fresh file; the previous one becomes
-/// `.log.1`), or stop. `version` goes in the session header.
+/// Start recording into `dir` (a fresh file at the first recording of the
+/// launch; the previous one becomes `.log.1`), or stop. `version` goes in the session header.
 pub fn set_enabled(on: bool, dir: &Path, version: &str) -> Result<(), String> {
     let d = devlog();
     if on {
@@ -123,7 +118,7 @@ pub fn set_enabled(on: bool, dir: &Path, version: &str) -> Result<(), String> {
     } else if enabled() {
         record(Kind::App, None, "devlog", "Dev log stopped");
         d.enabled.store(false, Ordering::Relaxed);
-        *d.file.lock().unwrap() = None;
+        d.file.lock().unwrap().close();
     }
     Ok(())
 }
@@ -144,16 +139,9 @@ pub fn set_dir(dir: &Path) -> Result<(), String> {
 }
 
 fn open_in(dir: &Path) -> Result<(), String> {
-    let path = dir.join(FILE_NAME);
-    let d = devlog();
-    let mut file = d.file.lock().unwrap();
-    *file = None; // close before rotating (Windows)
-    *file = Some(
-        logger::rotate_and_open(&path, BACKUPS)
-            .ok_or_else(|| format!("Cannot open dev log file {}", path.display()))?,
-    );
-    *d.path.lock().unwrap() = Some(path);
-    Ok(())
+    let mut file = devlog().file.lock().unwrap();
+    file.set_path(dir.join(FILE_NAME));
+    file.open()
 }
 
 /// Recording state for the Dev Log view (`state://devlog`).
@@ -174,7 +162,7 @@ pub fn status() -> DevLogStatus {
 
 pub fn path() -> Option<PathBuf> {
     if enabled() {
-        devlog().path.lock().unwrap().clone()
+        devlog().file.lock().unwrap().path().map(Path::to_path_buf)
     } else {
         None
     }
@@ -188,11 +176,7 @@ pub fn recent() -> Vec<DevLogEntry> {
 pub fn clear() {
     let d = devlog();
     d.buffer.lock().unwrap().clear();
-    if let Some((f, n)) = d.file.lock().unwrap().as_mut()
-        && f.set_len(0).is_ok()
-    {
-        *n = 0;
-    }
+    d.file.lock().unwrap().truncate();
     if let Some(app) = d.app.get() {
         let _ = app.emit(EVENT_CLEARED, ());
     }
@@ -212,21 +196,8 @@ pub fn record(kind: Kind, level: Option<Level>, source: &str, message: impl Into
         source: source.to_string(),
         message: message.into(),
     };
-    {
-        let mut file = d.file.lock().unwrap();
-        if file.as_ref().is_some_and(|(_, n)| *n >= MAX_BYTES)
-            && let Some(path) = d.path.lock().unwrap().clone()
-        {
-            *file = None;
-            *file = logger::rotate_and_open(&path, BACKUPS);
-        }
-        if let Some((f, n)) = file.as_mut() {
-            let line = file_line(&now.format("%Y-%m-%d %H:%M:%S%.3f").to_string(), &entry);
-            if f.write_all(line.as_bytes()).is_ok() {
-                *n += line.len() as u64;
-            }
-        }
-    }
+    let line = file_line(&now.format("%Y-%m-%d %H:%M:%S%.3f").to_string(), &entry);
+    let _ = d.file.lock().unwrap().write(&line);
     {
         let mut b = d.buffer.lock().unwrap();
         if b.len() == CAPACITY {

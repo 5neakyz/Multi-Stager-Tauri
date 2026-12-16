@@ -83,8 +83,11 @@
     </li>
     <li>
       After the run the <b>Production Test Screen</b> (<code>ESC f</code>) is opened on every unit and
-      its IMEI, ICCID, server and GPS state are recorded in the <b>Tracker</b>. Setup lets you pick
-      the Status screen, System Info, or no screen instead.
+      its IMEI, ICCID, server and GPS state are recorded in the <b>Database</b> view (Tracker
+      tab), with the unit's FW version, BT name and satellite count (from the Status screen) and
+      its stage result: <i>Staged</i>, then <i>Passed</i> with the time to pass (seconds from the
+      start of staging to all checks green), or <i>Failed</i> / <i>Cancelled</i>. Setup lets you
+      pick the Status screen, System Info, or no screen instead.
     </li>
   </ol>
 
@@ -130,27 +133,44 @@
 
   <h2>DVR monitor</h2>
   <p>
-    For testing DVR firmware: <b>Settings → Dev → Enable DVR monitor</b>, then open the
-    <b>DVR Monitor</b> view and press <b>Start</b> on a ready unit. The app returns the unit to its
-    main menu, opens the DVR Commissioning screen (<code>ESC 9 e o</code>) and then only listens:
-    the screen redraws itself every second.
+    For the DVR production test and DVR firmware testing: <b>Settings → Dev → Enable DVR
+    monitor</b>, then open the <b>DVR Monitor</b> view and press <b>Start</b> on a ready unit. If
+    the unit's IMEI isn't known yet, the app reads it from the status screen first. Then it returns
+    the unit to its main menu, opens the DVR Commissioning screen (<code>ESC 9 e o</code>) and only
+    listens: the screen redraws itself every second.
   </p>
   <ul>
     <li>
-      Each card shows the DVR's status, battery, fault code and the eight camera slots: green for
-      <code>STATUS 03</code> / <code>ERR 00</code>, red for anything else, grey when not detected.
-      Without a DVR it shows <b>No DVR connected</b>.
+      Each card shows the DVR's <b>storage</b> (green once it reports a size such as
+      <code>1000GB</code> or <code>4000GB</code>), status, battery, fault code and the eight camera
+      slots. Cameras are for information only: green for <code>STATUS 03</code> /
+      <code>ERR 00</code>, amber while the DVR hasn't identified the camera yet, red for anything
+      else, grey when not detected. Without a DVR it shows <b>No DVR connected</b>.
     </li>
     <li>
-      Every change is listed on the card and written to a CSV and a log in the
-      <code>dvr</code> folder next to the normal log (<b>Open log folder</b>), one pair per session.
-      The ticking <i>Last Server Connection</i> counter alone is not a change.
+      <b>Production check:</b> each power-on from the <b>Power Supply</b> view (and the start of
+      monitoring) passes when, within 10 minutes, one screen shows <i>Connected</i> and a storage
+      size, with no storage or hardware fault (10, 41, 240, 254). Camera faults don't fail it:
+      cameras are tested in service. Storage can take up to two minutes to appear.
     </li>
     <li>
-      Each power-on from the <b>Power Supply</b> view (and the start of monitoring) is checked:
-      within 10 minutes one screen must show <i>Connected</i>, fault 0, every camera OK and no fewer
-      cameras than the first good screen. The result (PASS / FAIL with the reason) and the boot
-      timings are logged. Silence while the power is OFF is expected.
+      Each PASS is saved to <code>dvr_records.csv</code> in the records folder
+      (<code>C:\ProgramData\Multi-Stager\records</code>), and shown in the <b>Database</b> view's <b>DVR</b> tab: one row per DVR (by its
+      MAC), with the IMEI, F/W,
+      storage, battery, camera count and the supply's voltage and current at the pass. Testing the
+      same DVR again only updates its row if its F/W, storage, type or IMEI changed.
+    </li>
+    <li>
+      Every change is listed on the card and written to <code>dvr-monitor.log</code> in the logs
+      folder, one log for every port (each session starts with a header line). The <b>Logs</b>
+      view's <b>DVR monitor</b> tab shows it and its two older files (the <code>.log</code>,
+      <code>.log.1</code> and <code>.log.2</code> buttons, as on every Logs tab), can show just one
+      port, keeps the current file up to date while monitoring, and colours PASS, FAIL, power and
+      gap lines. The ticking <i>Last Server Connection</i> counter alone is not a change.
+    </li>
+    <li>
+      With the power supply enabled and its port chosen, the bench power line shows the live
+      voltage and current draw.
     </li>
     <li>
       If the screen stops arriving for 10 s with the power on (the unit rebooted), the app opens it
@@ -162,9 +182,58 @@
       <b>Stop</b> also leaves the unit at its main menu.
     </li>
     <li>
-      Keys on the DVR screen are live DVR commands (shutdown, decommission…), so the view has no
-      buttons for them. Typing in a monitored unit's terminal stops its monitor first, and
-      broadcast typing skips it. Auto stage can't start while monitoring.
+      <b>Keys locked / unlocked:</b> keys on the DVR screen are live DVR commands (shutdown,
+      decommission…), so a monitored unit receives no typed keys, from its own terminal or a
+      broadcast. Its terminal shows a <b>Keys locked</b> banner when you try, with an
+      <b>Unlock…</b> button. To commission or decommission cameras or an analog hub while
+      monitoring, unlock (there or with <b>Keys locked</b> on the DVR Monitor card): your keys then
+      go to the DVR screen, are written to the session log, and the monitor keeps recording but
+      sends no keys of its own (it won't re-open the screen until you lock again). Toolbar commands
+      and <b>Stop</b> still stop the monitor. Every session starts locked. Auto stage can't start
+      while monitoring.
+    </li>
+    <li>
+      <b>Simulator:</b> simulated units' DVRs come up like the bench units in the example logs
+      (identified ~33 s after power-on, connected ~36 s, cameras identified one by one, all OK by
+      ~100 s). Each simulated unit has a <b>DVR storage</b> option (1000GB, 4000GB reported about
+      107 s after connecting, or not reported). Switching the simulated supply
+      (<code>SIMPSU</code>) OFF silences the simulated units; ON boots them.
+    </li>
+  </ul>
+
+  <h2>Backups</h2>
+  <p>
+    Settings → Files → <b>Backups</b> copies the records (tracker and DVR results CSVs, with their
+    archives) to a network folder, so they can be opened by others and survive if this PC fails.
+    Records are always saved on this PC first; staging never waits for the network.
+  </p>
+  <ul>
+    <li>
+      Tick <b>Back up records</b>, choose the <b>network folder</b> (a UNC path such as
+      <code>\\server\share\Multi-Stager</code> works best) and press <b>Test</b>.
+    </li>
+    <li>
+      Each PC gets its own folder there, <code>bench-1</code>, <code>bench-2</code>, …, holding three
+      files: the latest <code>tracker_records.csv</code> and <code>dvr_records.csv</code>, and
+      <code>records-backup.zip</code> with the previous copy and the archive files.
+    </li>
+    <li>
+      Backups run about a minute after launch and every 4 hours, only when something changed, or
+      from <b>Back up now</b>. Not when the app closes. If the network is down, it retries later;
+      nothing is lost.
+    </li>
+    <li>
+      If the records got smaller (e.g. after Database → Clear), the CSVs are still copied but the
+      zip is kept, so the larger copy survives one accidental clear.
+    </li>
+    <li>
+      Treat the network folder as <b>read-only</b>: the next backup replaces the CSVs. A CSV left
+      open in Excel on the share blocks the backup until it is closed.
+    </li>
+    <li>
+      A <i class="codicon codicon-warning inline-icon"></i> <b>Backup</b> item in the status bar
+      means the last 3 backups failed or there has been no backup for 24 hours. Click it for
+      details.
     </li>
   </ul>
 

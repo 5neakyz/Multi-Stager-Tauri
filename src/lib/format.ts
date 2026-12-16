@@ -12,6 +12,16 @@ export function percent(sent: number, total: number): number {
   return Math.min(100, (sent / total) * 100);
 }
 
+/** 14980 mV → "14.98 V". */
+export function volts(mv: number): string {
+  return `${(Math.floor(mv / 10) / 100).toFixed(2)} V`;
+}
+
+/** 412 mA → "0.412 A". */
+export function amps(ma: number): string {
+  return `${(ma / 1000).toFixed(3)} A`;
+}
+
 export function hms(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(s / 3600);

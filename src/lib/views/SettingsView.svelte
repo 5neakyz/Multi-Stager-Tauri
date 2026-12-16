@@ -3,11 +3,20 @@
   // settings, persisted in settings.json.
   import { openUrl } from '@tauri-apps/plugin-opener';
   import { api } from '$lib/api';
-  import { notifyError } from '$lib/state/notify.svelte';
+  import { notify, notifyError } from '$lib/state/notify.svelte';
   import { app, isRunning } from '$lib/state/app.svelte';
-  import type { SimBehaviour, SimDevice, SimDvr, SimModel, SimSpeed, Theme, ViewMode } from '$lib/types';
+  import type {
+    SimBehaviour,
+    SimDevice,
+    SimDvr,
+    SimModel,
+    SimSpeed,
+    SimStorage,
+    Theme,
+    ViewMode,
+  } from '$lib/types';
   import { MARATHON_CREDIT, THEMES, type ThemeInfo } from '$lib/themes';
-  import { ui } from '$lib/state/ui.svelte';
+  import { confirm, ui } from '$lib/state/ui.svelte';
 
   const s = $derived(app.settings);
   const running = $derived(isRunning());
@@ -19,6 +28,7 @@
   // (ui.svelte.ts), so it survives switching views.
   const tabs = [
     { id: 'general', label: 'General', icon: 'codicon-settings' },
+    { id: 'files', label: 'Files', icon: 'codicon-folder' },
     { id: 'appearance', label: 'Appearance', icon: 'codicon-symbol-color' },
     { id: 'dev', label: 'Dev', icon: 'codicon-beaker' },
   ] as const;
@@ -39,6 +49,11 @@
     { value: 'noGps', label: 'Never gets GPS' },
     { value: 'onBattery', label: 'On battery (sleeps)' },
   ];
+  const SIM_STORAGES: { value: SimStorage; label: string }[] = [
+    { value: 'gb1000', label: '1000GB' },
+    { value: 'gb4000', label: '4000GB (reported late)' },
+    { value: 'none', label: 'Not reported' },
+  ];
   const SIM_DVRS: { value: SimDvr; label: string }[] = [
     { value: 'fitted', label: 'Fitted' },
     { value: 'cameraFault', label: 'Fitted, camera fault' },
@@ -49,6 +64,69 @@
     api.setSimDevices(s.simulatedDevices.map((d) => (d.id === id ? { ...d, ...p } : d)));
   const removeSim = (id: number) =>
     api.setSimDevices(s.simulatedDevices.filter((d) => d.id !== id));
+
+  // ---- records backup (Files tab); settings live in backup-settings.json ----
+  const b = $derived(app.backup);
+  let now = $state(Date.now());
+  $effect(() => {
+    const t = setInterval(() => (now = Date.now()), 15000);
+    return () => clearInterval(t);
+  });
+  // A mapped drive letter depends on the Windows user's logon: UNC is safer.
+  const mappedDrive = $derived(!!b.networkPath && /^[a-z]:/i.test(b.networkPath));
+  let testing = $state(false);
+  let benchEdit = $state<string | null>(null);
+
+  function ago(ms: number): string {
+    const d = Math.round((now - ms) / 60000);
+    if (Math.abs(d) < 1) return d >= 0 ? 'just now' : 'within a minute';
+    const unit = (m: number) =>
+      m < 60 ? `${m} min` : m < 48 * 60 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`;
+    return d > 0 ? `${unit(d)} ago` : `in ${unit(-d)}`;
+  }
+  function when(ms: number | null, none = 'Never'): string {
+    if (!ms) return none;
+    const t = new Date(ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+    return `${t} (${ago(ms)})`;
+  }
+  const nextText = $derived(
+    !b.enabled || !b.networkPath
+      ? 'Not scheduled'
+      : b.running
+        ? 'Running now'
+        : b.nextRun && b.nextRun > now
+          ? when(b.nextRun)
+          : 'Within a minute',
+  );
+
+  async function testBackup() {
+    testing = true;
+    const r = await api.testBackupFolder();
+    testing = false;
+    if (r) notify(r);
+  }
+
+  async function applyBench() {
+    const n = Number(benchEdit);
+    if (!Number.isInteger(n) || n < 1 || n > 999) {
+      notifyError('Bench number must be a whole number from 1 to 999.');
+      return;
+    }
+    let warning = await api.setBackupBench(n, false);
+    if (warning === undefined) return;
+    if (warning) {
+      const ok = await confirm({
+        title: `Use bench-${n}?`,
+        message: warning,
+        confirmLabel: `Use bench-${n}`,
+        danger: true,
+      });
+      if (!ok) return;
+      warning = await api.setBackupBench(n, true);
+      if (warning === undefined) return;
+    }
+    benchEdit = null;
+  }
 
   const marathon = THEMES.filter((t) => t.family === 'marathon');
   const vscode = THEMES.filter((t) => t.family === 'vscode');
@@ -127,6 +205,195 @@
       </div>
     </div>
   </section>
+  {:else if ui.settingsTab === 'files'}
+  <section>
+    <h2>Files</h2>
+    <h3>Settings</h3>
+    <div class="setting">
+      <div class="name">Data folder</div>
+      <div class="desc muted">Settings (per Windows user).</div>
+      <div class="pathrow"><code class="selectable">{app.dataDir}</code></div>
+      <div class="row">
+        <button class="btn secondary small" onclick={() => api.openPath('data')}>Open folder</button>
+      </div>
+    </div>
+    <h3>Records</h3>
+    <div class="setting">
+      <div class="name">Records folder</div>
+      <div class="desc muted">
+        The record-keeping CSVs: the tracker (<code>tracker_records.csv</code>), the DVR results
+        (<code>dvr_records.csv</code>) and their two archives each (<code>.1.csv</code>,
+        <code>.2.csv</code>). By default they are kept in
+        <code>C:\ProgramData\Multi-Stager\records</code>, shared by every Windows user on this PC.
+        Choose another folder if needed; files already written stay in the old folder. To keep a
+        copy on a network drive, use <strong>Backups</strong> below rather than moving this folder there.
+      </div>
+      <div class="pathrow"><code class="selectable">{app.recordsDir}</code></div>
+      {#if b.recordsOnNetwork}
+        <p class="warn-note">
+          <i class="codicon codicon-warning"></i>
+          <span>
+            This folder is on a network drive, so every record saved depends on the network: if
+            it drops, records can't be written. Keep the records on this PC and use
+            <strong>Backups</strong> below to copy them to the network drive instead.
+          </span>
+        </p>
+      {/if}
+      <div class="row">
+        <button class="btn secondary small" onclick={() => api.chooseRecordsFolder()}>Change…</button>
+        {#if s.recordsDir}
+          <button class="btn secondary small" onclick={() => api.resetRecordsFolder()}>Use default</button>
+        {/if}
+        <button class="btn secondary small" onclick={() => api.openPath('tracker')}>Open tracker</button>
+        <button class="btn secondary small" onclick={() => api.openPath('records')}>Open folder</button>
+      </div>
+    </div>
+    <h3>Logs</h3>
+    <div class="setting">
+      <div class="name">Log file</div>
+      <div class="desc muted">
+        By default the logs are kept in <code>C:\ProgramData\Multi-Stager\logs</code>, so every
+        Windows user on this PC writes to the same logs. Choose another folder if needed (e.g. a shared drive).
+        Every log starts a new file each launch and at 10 MB, and keeps three files:
+        <code>.log</code>, <code>.log.1</code>, <code>.log.2</code>.
+      </div>
+      <div class="pathrow"><code class="selectable">{app.logPath ?? 'Not open'}</code></div>
+      <div class="row">
+        <button class="btn secondary small" onclick={() => api.chooseLogFolder()}>Change…</button>
+        {#if s.logDir}
+          <button class="btn secondary small" onclick={() => api.resetLogFolder()}>Use default</button>
+        {/if}
+        <button class="btn secondary small" onclick={() => api.openPath('log')}>Open log file</button>
+        <button class="btn secondary small" onclick={() => api.openPath('logs')}>Open folder</button>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Backups</h2>
+    <div class="desc muted">
+      Copy the records (tracker and DVR results CSVs, with their archives) to a network folder, so
+      several people can open them and they survive if this PC fails. The records are always saved
+      on this PC first; the network folder holds a copy. Backup settings are kept in the records
+      folder (<code>backup-settings.json</code>), so they are the same for every Windows user on
+      this PC.
+    </div>
+    <label class="setting check">
+      <input type="checkbox" checked={b.enabled} onchange={() => api.setBackupEnabled(!b.enabled)} />
+      <div>
+        <div class="name">Back up records</div>
+        <div class="desc muted">
+          Copy the records to the network folder at launch and every 4 hours. Staging never waits
+          for the network.
+        </div>
+      </div>
+    </label>
+    <div class="setting">
+      <div class="name">Network folder</div>
+      <div class="desc muted">
+        Where the copies go. Use a UNC path such as <code>\\server\share\Multi-Stager</code> (type it
+        in the folder picker's address bar): a mapped drive letter like <code>Z:</code> only exists
+        while that Windows user is logged on. Several stager PCs can share one folder.
+      </div>
+      <div class="pathrow"><code class="selectable">{b.networkPath ?? 'Not set'}</code></div>
+      {#if mappedDrive}
+        <p class="warn-note">
+          <i class="codicon codicon-warning"></i>
+          <span>This is a drive letter. If it's a mapped network drive, use its UNC path instead.</span>
+        </p>
+      {/if}
+      <div class="row">
+        <button class="btn secondary small" onclick={() => api.chooseBackupFolder()}>Change…</button>
+        {#if b.networkPath}
+          <button class="btn secondary small" disabled={testing} onclick={testBackup}>
+            {#if testing}<i class="codicon codicon-loading codicon-modifier-spin"></i>{/if} Test
+          </button>
+          <button class="btn secondary small" onclick={() => api.clearBackupFolder()}>Clear</button>
+        {/if}
+      </div>
+    </div>
+    <div class="setting">
+      <div class="name">Bench folder</div>
+      <div class="desc muted">
+        Each PC backs up into its own folder, <code>bench-1</code>, <code>bench-2</code>, …, using
+        the lowest free number, assigned the first time the network folder is reached. It holds
+        three files: the latest <code>tracker_records.csv</code> and <code>dvr_records.csv</code>
+        (they open in Excel), and <code>records-backup.zip</code> with the previous copy and the
+        archives. Change the number to make a replacement PC take over an old one's folder.
+        Changing the network folder clears it.
+      </div>
+      <div class="pathrow">
+        {#if b.bench}
+          <span>This PC backs up to <strong>bench-{b.bench}</strong></span>
+        {:else}
+          <code>Not assigned yet</code>
+        {/if}
+      </div>
+      {#if benchEdit === null}
+        <div class="row">
+          <button
+            class="btn secondary small"
+            disabled={!b.networkPath}
+            onclick={() => (benchEdit = String(b.bench ?? 1))}>Change…</button
+          >
+        </div>
+      {:else}
+        <div class="row">
+          <span class="muted">bench-</span>
+          <input
+            class="input num"
+            type="number"
+            min="1"
+            max="999"
+            bind:value={benchEdit}
+            onkeydown={(e) => e.key === 'Enter' && applyBench()}
+          />
+          <button class="btn small" onclick={applyBench}>Use</button>
+          <button class="btn secondary small" onclick={() => (benchEdit = null)}>Cancel</button>
+        </div>
+      {/if}
+    </div>
+    <div class="setting">
+      <div class="name">When to back up</div>
+      <div class="desc muted">
+        About a minute after launch (if anything changed, or the last backup is over 4 hours old),
+        then every 4 hours, and only when the records have changed. Never when the app closes. If
+        the network folder can't be reached, it tries again after 5, 10 and 20 minutes, then every
+        30 minutes.
+      </div>
+    </div>
+    <div class="setting">
+      <div class="name">Status</div>
+      <dl class="status">
+        <dt>Last backup</dt>
+        <dd>{when(b.lastSuccess)}</dd>
+        {#if b.lastMessage}
+          <dt></dt>
+          <dd class="muted">{b.lastMessage}</dd>
+        {/if}
+        <dt>Last attempt</dt>
+        <dd>{when(b.lastAttempt, 'None since launch')}</dd>
+        {#if b.lastError}
+          <dt>Last error</dt>
+          <dd class="err">
+            {b.lastError}{b.consecutiveFailures > 1 ? ` (${b.consecutiveFailures} failures in a row)` : ''}
+          </dd>
+        {/if}
+        <dt>Next backup</dt>
+        <dd>{nextText}</dd>
+      </dl>
+      <div class="row">
+        <button
+          class="btn secondary small"
+          disabled={!b.enabled || !b.networkPath || b.running}
+          title={!b.enabled ? 'Turn on backups first' : !b.networkPath ? 'Choose a network folder first' : ''}
+          onclick={() => api.backupNow()}
+        >
+          {#if b.running}<i class="codicon codicon-loading codicon-modifier-spin"></i> Backing up…{:else}Back up now{/if}
+        </button>
+      </div>
+    </div>
+  </section>
   {:else if ui.settingsTab === 'dev'}
   <section>
     <h2>Simulator</h2>
@@ -174,6 +441,7 @@
         {#each s.simulatedDevices as d (d.id)}
           <div class="sim">
             <span class="sim-port mono">{`SIM${d.id}`}</span>
+            <div class="sim-fields">
             <label class="field">
               <span class="field-label">Type</span>
               <select
@@ -209,6 +477,18 @@
                 {#each SIM_DVRS as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
               </select>
             </label>
+            <label class="field">
+              <span class="field-label">DVR storage</span>
+              <select
+                class="input"
+                value={d.dvrStorage ?? 'gb1000'}
+                disabled={running || d.dvr === 'none'}
+                title="The storage size the simulated DVR reports (decides the DVR production check)"
+                onchange={(e) => editSim(d.id, { dvrStorage: e.currentTarget.value as SimStorage })}
+              >
+                {#each SIM_STORAGES as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
+              </select>
+            </label>
             <span class="field imei-field">
               <span class="field-label">IMEI</span>
               <span class="imei">
@@ -224,10 +504,10 @@
                 </button>
               </span>
             </span>
+            </div>
             {#if connectedPorts.has(`SIM${d.id}`)}
               <span class="badge" title="Changes apply when this port reconnects">connected</span>
             {/if}
-            <span class="spacer"></span>
             <button
               class="icon-btn"
               title="Delete SIM{d.id}"
@@ -319,7 +599,7 @@
       <div>
         <div class="name">Enable dev log</div>
         <div class="desc muted">
-          Adds a <strong>Dev Log</strong> view to the activity bar, where you can start and stop
+          Adds a <strong>Dev</strong> tab to the <strong>Logs</strong> view, where you can start and stop
           recording what the app does and what every unit shows, for checking behaviour on real
           devices. It records each key sent (TX), each change to a unit's screen (RX), the values
           parsed from screens, and the normal log. A screen that redraws without changing is not
@@ -341,8 +621,14 @@
           <code class="selectable">{app.devLog.path ?? 'Not recording'}</code>
         </div>
         <div class="row">
-          <button class="btn secondary small" onclick={() => api.updateSettings({ activeView: 'devlog' })}>
-            Open Dev Log view
+          <button
+            class="btn secondary small"
+            onclick={() => {
+              ui.logsTab = 'dev';
+              api.updateSettings({ activeView: 'logs' });
+            }}
+          >
+            Open Logs → Dev
           </button>
           {#if app.devLog.recording}
             <button class="btn secondary small" onclick={() => api.openPath('devlog')}>Open file</button>
@@ -365,7 +651,8 @@
         <div class="desc muted">
           Adds a <strong>Power Supply</strong> view to the activity bar for a Tenma 72-2535 /
           72-2550 bench supply on its own serial port (9600 8N1): set the voltage, switch the
-          output, and run an ON / OFF power cycle for soak testing. Output changes are written to
+          output, run an ON / OFF power cycle for soak testing, and see the measured voltage and
+          current draw (read about once a second). Output changes are written to
           the log and to <code>power-state.log</code> next to it. Turning this off stops a running
           cycle and switches the output off. With the simulator enabled, a simulated supply
           (<code>SIMPSU</code>) is offered too.
@@ -390,11 +677,12 @@
         <div class="desc muted">
           Adds a <strong>DVR Monitor</strong> view to the activity bar. It parks a unit on its DVR
           Commissioning screen (<code>ESC 9 e o</code>) and records what the unit reports about its
-          DVR: status, battery, fault code and the eight camera slots. Each change goes to a CSV and
-          a log in the <code>dvr</code> folder next to the normal log. With the power supply
-          cycling, each power-on is checked: within 10 minutes the DVR must be connected, show
-          fault 0 and have every camera at STATUS 03 / ERR 00. Typing to a monitored unit stops
-          its monitor first. Turning this off stops all monitoring.
+          DVR: storage, status, battery, fault code and the eight camera slots. Each change goes to
+          <code>dvr-monitor.log</code> in the logs folder. Each power-on (and
+          the start of monitoring) gets the production check: within 10 minutes the DVR must be
+          connected and report its storage (cameras are not judged); each PASS is saved to
+          <code>dvr_records.csv</code> in the records folder, one row per DVR. A monitored unit's keys are locked (typing
+          shows a banner) until you unlock them. Turning this off stops all monitoring.
         </div>
       </div>
     </label>
@@ -430,10 +718,10 @@
         onchange={() => api.updateSettings({ showTracker: !s.showTracker })}
       />
       <div>
-        <div class="name">Show Tracker</div>
+        <div class="name">Show Database</div>
         <div class="desc muted">
-          Shows the Tracker view in the activity bar. Units are still recorded in the tracker CSV
-          when it is hidden.
+          Shows the Database view (tracker CSV and DVR results CSV) in the activity bar. Units and
+          DVRs are still recorded when it is hidden.
         </div>
       </div>
     </label>
@@ -447,6 +735,7 @@
         <div class="name">Show Logs</div>
         <div class="desc muted">
           Shows the Logs view in the activity bar. The log file is still written when it is hidden.
+          Logs stays visible while the dev log or the DVR monitor is enabled, for their tabs.
         </div>
       </div>
     </label>
@@ -483,53 +772,6 @@
   </section>
 
   <section>
-    <h2>Files</h2>
-    <div class="setting">
-      <div class="name">Tracker CSV</div>
-      <div class="desc muted">
-        Where the tracker log is written. By default it sits beside the log in
-        <code>C:\ProgramData\Multi-Stager\logs</code>, shared by every Windows user on this PC;
-        choose a fixed path if other tools read the file.
-      </div>
-      <div class="pathrow">
-        <code class="selectable">{app.trackerPath}</code>
-      </div>
-      <div class="row">
-        <button class="btn secondary small" onclick={() => api.chooseTrackerLocation()}>Change…</button>
-        {#if s.trackerPath}
-          <button class="btn secondary small" onclick={() => api.resetTrackerLocation()}>Use default</button>
-        {/if}
-        <button class="btn secondary small" onclick={() => api.openPath('tracker')}>Open file</button>
-        <button class="btn secondary small" onclick={() => api.revealPath('tracker')}>Show in folder</button>
-      </div>
-    </div>
-    <div class="setting">
-      <div class="name">Log file</div>
-      <div class="desc muted">
-        By default the log is kept in <code>C:\ProgramData\Multi-Stager\logs</code>, so every
-        Windows user on this PC writes to the same log. Choose another folder if needed (e.g. a shared drive).
-      </div>
-      <div class="pathrow"><code class="selectable">{app.logPath ?? 'Not open'}</code></div>
-      <div class="row">
-        <button class="btn secondary small" onclick={() => api.chooseLogFolder()}>Change…</button>
-        {#if s.logDir}
-          <button class="btn secondary small" onclick={() => api.resetLogFolder()}>Use default</button>
-        {/if}
-        <button class="btn secondary small" onclick={() => api.openPath('log')}>Open log file</button>
-        <button class="btn secondary small" onclick={() => api.revealPath('log')}>Show in folder</button>
-      </div>
-    </div>
-    <div class="setting">
-      <div class="name">Data folder</div>
-      <div class="desc muted">Settings (per Windows user).</div>
-      <div class="pathrow"><code class="selectable">{app.dataDir}</code></div>
-      <div class="row">
-        <button class="btn secondary small" onclick={() => api.openPath('data')}>Open folder</button>
-      </div>
-    </div>
-  </section>
-
-  <section>
     <h2>About</h2>
     <div class="setting">
       <div class="name">Multi-Stager v{app.version}</div>
@@ -560,6 +802,14 @@
     margin: 22px 0 8px;
     color: var(--fg-strong);
   }
+  h3 {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--fg-muted);
+    margin: 14px 0 2px;
+  }
   .setting {
     padding: 10px 12px;
     margin-left: -12px;
@@ -571,6 +821,39 @@
   .setting:hover {
     background: var(--bg-hover);
     border-left-color: var(--border-strong);
+  }
+  .warn-note {
+    display: flex;
+    gap: 6px;
+    align-items: flex-start;
+    max-width: 640px;
+    margin: 0;
+    padding: 6px 10px;
+    border-left: 2px solid var(--warn);
+    background: var(--bg-hover);
+    font-size: 12px;
+  }
+  .warn-note .codicon {
+    color: var(--warn-fg);
+    margin-top: 1px;
+    flex-shrink: 0;
+  }
+  .status {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 2px 12px;
+    margin: 0;
+    max-width: 640px;
+  }
+  .status dt {
+    color: var(--fg-muted);
+  }
+  .status dd {
+    margin: 0;
+    word-break: break-word;
+  }
+  .status .err {
+    color: var(--fail-fg);
   }
   .setting.check {
     flex-direction: row;
@@ -619,7 +902,7 @@
   }
   .sim {
     display: flex;
-    align-items: flex-end;
+    align-items: center;
     gap: 12px;
     padding: 8px 6px 8px 10px;
     background: var(--bg-elevated);
@@ -636,10 +919,20 @@
     font-weight: 600;
     color: var(--fg-strong);
   }
+  /* Fields wrap onto extra lines instead of overflowing the 720px card. */
+  .sim-fields {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 8px 12px;
+    align-items: end;
+  }
   .field {
     display: flex;
     flex-direction: column;
     gap: 2px;
+    min-width: 0;
   }
   .field-label {
     font-size: 10.5px;
@@ -648,8 +941,8 @@
     color: var(--fg-muted);
   }
   .sims select.input {
-    width: auto;
-    min-width: 130px;
+    width: 100%;
+    min-width: 0;
   }
   .imei {
     display: flex;
@@ -661,13 +954,7 @@
     font-size: 12px;
   }
   .sim .badge {
-    align-self: center;
-  }
-  .sim .spacer {
-    flex: 1;
-  }
-  .sim > .icon-btn {
-    align-self: center;
+    flex-shrink: 0;
   }
   .empty-sims {
     padding: 12px;

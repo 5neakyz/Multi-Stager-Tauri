@@ -24,6 +24,8 @@ export type SimBehaviour =
 export type SimSpeed = 'realistic' | 'fast';
 /** The simulated unit's DVR: fitted, fitted with one camera in fault, or none. */
 export type SimDvr = 'fitted' | 'cameraFault' | 'none';
+/** The simulated DVR's storage drive (4000GB is reported ~107 s after it connects). */
+export type SimStorage = 'gb1000' | 'gb4000' | 'none';
 
 /** One simulated unit (Settings → Dev), served as port `SIM{id}`. */
 export interface SimDevice {
@@ -32,6 +34,56 @@ export interface SimDevice {
   behaviour: SimBehaviour;
   imei: string;
   dvr: SimDvr;
+  dvrStorage: SimStorage;
+}
+
+/** One row of the DVR results CSV (`dvr_records.csv`, one row per passed DVR). */
+export interface DvrResultRow {
+  dateTime: string;
+  dvrMac: string;
+  imei: string;
+  dvrType: string;
+  dvrFw: string;
+  storage: string;
+  analogHub: string;
+  battery: string;
+  faultCode: string;
+  camerasOk: string;
+  supplyV: string;
+  supplyA: string;
+  timeToPass: string;
+  check: string;
+  port: string;
+}
+
+/** A log type with its own files (Logs view tabs). */
+export type LogKind = 'app' | 'dev' | 'dvr' | 'power';
+
+/** One file of a log: `name.log`, `.log.1` or `.log.2`. */
+export interface LogFile {
+  name: string;
+  path: string;
+  size: number;
+  /** Unix ms of the last write. */
+  modified: number;
+  /** 0 = name.log, 1 = .log.1, 2 = .log.2. */
+  index: number;
+  /** Still being written (the view re-reads it). */
+  live: boolean;
+}
+
+/** The DVR results CSV (`state://dvr-results`, complete). */
+export interface DvrResults {
+  path: string;
+  rows: DvrResultRow[];
+}
+
+/** Result of typing in a terminal (`send_input`). */
+export interface InputResult {
+  /** Devices the keys were written to. */
+  sent: number;
+  /** Ports that would have received them but are locked by the DVR monitor. */
+  locked: string[];
 }
 export type AfterRunScreen = 'none' | 'productionTest' | 'status' | 'systemInfo';
 export type StepKind = 'cert' | 'firm' | 'pers' | 'ble' | 'custom';
@@ -106,7 +158,8 @@ export interface Settings {
   simulatorEnabled: boolean;
   simulatedDevices: SimDevice[];
   simulatorSpeed: SimSpeed;
-  trackerPath: string | null;
+  /** Custom records folder (tracker + DVR results CSVs); null = shared default (ProgramData). */
+  recordsDir: string | null;
   /** Custom log folder; null = shared default (ProgramData). */
   logDir: string | null;
   /** Show the Maintenance view in the activity bar. */
@@ -161,6 +214,18 @@ export interface PowerView {
   message: string;
   error: boolean;
   cycle: CycleView | null;
+  /** Latest meter reading (VOUT1? / IOUT1?); null when not reading. */
+  reading: PowerReading | null;
+  /** Why the last meter reading failed. */
+  readingError: string | null;
+}
+
+/** What the supply measured. */
+export interface PowerReading {
+  millivolts: number;
+  milliamps: number;
+  /** Unix ms. */
+  at: number;
 }
 
 export type SettingsPatch = Partial<
@@ -206,6 +271,8 @@ export interface ScreenFields {
   family: string | null;
   /** Status screen `BT name`, e.g. SG14-221780. */
   btName: string | null;
+  /** Status screen `Num Sats`. */
+  numSats: string | null;
 }
 
 export interface Verdicts {
@@ -290,6 +357,14 @@ export interface TrackerRow {
   serverConnection: string;
   gprs: string;
   gps: string;
+  /** Firmware version read from the unit's screen (not the pushed file). */
+  fwVersion: string;
+  btName: string;
+  numSats: string;
+  /** Passed, Staged, Failed, Cancelled or N/A (empty in rows from older versions). */
+  stageResult: string;
+  /** Seconds from the start of staging to all checks green. */
+  timeToPass: string;
 }
 
 export interface LogEntry {
@@ -334,6 +409,7 @@ export interface AppSnapshot {
   dataDir: string;
   logPath: string | null;
   trackerPath: string;
+  recordsDir: string;
   settings: Settings;
   steps: StepView[];
   ports: PortInfo[];
@@ -348,6 +424,25 @@ export interface AppSnapshot {
   power: PowerView;
   dvr: DvrView[];
   dvrChanges: DvrChange[];
+  backup: BackupStatus;
+}
+
+/** Records backup to a network folder (`state://backup`). Times are ms since the epoch. */
+export interface BackupStatus {
+  enabled: boolean;
+  networkPath: string | null;
+  /** `bench-{n}` folder on the share; null until first contact. */
+  bench: number | null;
+  lastSuccess: number | null;
+  lastAttempt: number | null;
+  lastError: string | null;
+  /** What the last successful run did. */
+  lastMessage: string | null;
+  nextRun: number | null;
+  running: boolean;
+  consecutiveFailures: number;
+  /** The records folder itself is on a network drive. */
+  recordsOnNetwork: boolean;
 }
 
 // ---- DVR monitor (Settings → Dev → Enable DVR monitor) ----
@@ -413,8 +508,10 @@ export interface DvrView {
   /** Unix ms of the last frame. */
   lastAt: number | null;
   firstOkAt: number | null;
-  /** The session's CSV. */
+  /** The log being written (dvr-monitor.log) while monitoring. */
   file: string | null;
+  /** Typed keys reach the unit while monitoring (unlocked by the operator). */
+  unlocked: boolean;
   /** Bench power: null = unknown. */
   power: boolean | null;
   cycle: number | null;
@@ -436,6 +533,7 @@ export interface DvrChange {
 export interface PathsView {
   logPath: string | null;
   trackerPath: string;
+  recordsDir: string;
 }
 
 export interface TerminalChunk {

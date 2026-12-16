@@ -1,13 +1,21 @@
 <script lang="ts">
-  // Dev Log (Settings → Dev → Record dev log): one timeline of what the app
+  // Logs → Dev (Settings → Dev → Record dev log): one timeline of what the app
   // did (APP), what it sent to each unit (TX), what changed on each unit's
   // screen (RX — identical redraws are not recorded) and what was parsed from
-  // it (PARSE). Same Rust-side ring buffer pattern as the Logs view.
+  // it (PARSE). Live (the current multi-stager-dev.log): the Rust-side ring
+  // buffer, as in Logs → App, once recording has started this launch. Before
+  // that the current file still holds an earlier launch's recording (logs
+  // rotate at their first write), so Live shows that file from disk. Older
+  // files (.log.1, .log.2) are read from disk too.
   import { tick } from 'svelte';
   import { api } from '$lib/api';
+  import LogFilePicker from '$lib/components/LogFilePicker.svelte';
+  import LogFileView from '$lib/components/LogFileView.svelte';
   import { app } from '$lib/state/app.svelte';
   import { confirm, ui } from '$lib/state/ui.svelte';
-  import type { DevLogEntry } from '$lib/types';
+  import type { DevLogEntry, LogFile } from '$lib/types';
+
+  let files = $state<LogFile[]>([]);
 
   const MAX_RENDER = 1500;
   let scroller = $state<HTMLDivElement>();
@@ -58,18 +66,32 @@
   }
 </script>
 
-<div class="view-title">
-  <span>Dev Log</span>
+{#snippet controls()}
   {#if app.devLog.recording}
     <button class="btn secondary small rec-btn on" onclick={() => api.setDevLogRecording(false)} title="Stop recording">
       <i class="codicon codicon-debug-stop"></i> Stop
     </button>
     <span class="rec-state"><i class="codicon codicon-record"></i> Recording</span>
   {:else}
-    <button class="btn secondary small rec-btn" onclick={() => api.setDevLogRecording(true)} title="Start recording to a new file">
+    <button class="btn secondary small rec-btn" onclick={() => api.setDevLogRecording(true)} title="Start recording">
       <i class="codicon codicon-record"></i> Record
     </button>
   {/if}
+  <LogFilePicker kind="dev" bind:selected={ui.logFile.dev.file} bind:files />
+{/snippet}
+
+{#if ui.logFile.dev.file !== 'live' || !(app.devLog.recording || app.devLogs.length)}
+  <LogFileView
+    kind="dev"
+    {files}
+    view={ui.logFile.dev}
+    left={controls}
+    empty="Not recording, and no dev log file yet. Press Record to start."
+  />
+{:else}
+<div class="toolbar">
+  <div class="log-col bar">
+  {@render controls()}
   <span class="spacer"></span>
   <select class="input" bind:value={ui.devLogKind} title="Entry type">
     <option value="all">All types</option>
@@ -113,9 +135,11 @@
   <button class="icon-btn" title="Clear dev log" aria-label="Clear dev log" onclick={clear}>
     <i class="codicon codicon-clear-all"></i>
   </button>
+  </div>
 </div>
 
 <div class="log mono selectable" bind:this={scroller} onscroll={onScroll}>
+  <div class="log-col">
   {#each filtered as l (l.seq)}
     {@const lines = l.message.split('\n')}
     <div class="entry k-{l.kind} lvl-{l.level ?? 'none'}">
@@ -140,18 +164,32 @@
       {:else if app.devLog.recording}
         Recording. Nothing has happened yet: connect a unit or send it a key.
       {:else}
-        Not recording. Press <strong>Record</strong> to start a new dev log file.
+        Not recording. Press <strong>Record</strong> to start.
       {/if}
     </div>
   {/each}
+  </div>
 </div>
-<div class="footer dim mono selectable" title="Dev log file">
-  {app.devLog.path ?? 'Not recording: entries above are kept until cleared or the app closes.'}
+<div class="footer dim" title="Dev log file">
+  <div class="log-col mono selectable">
+    {app.devLog.path ?? 'Not recording: entries above are kept until cleared or the app closes.'}
+  </div>
 </div>
+{/if}
 
 <style>
+  .toolbar {
+    padding: 6px 16px;
+  }
+  .bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .spacer {
+    flex: 1;
+  }
   .rec-btn {
-    margin-left: 12px;
     text-transform: none;
   }
   .rec-btn .codicon-record {
@@ -161,7 +199,7 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    margin-left: 8px;
+    margin-right: 4px;
     font-size: 12px;
     color: var(--fail-fg);
     text-transform: none;
@@ -252,6 +290,8 @@
     padding: 2px 16px;
     font-size: 11px;
     border-top: 1px solid var(--border);
+  }
+  .footer .log-col {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

@@ -1,149 +1,79 @@
 <script lang="ts">
-  // Logs (P-22, P-27): the Rust ring buffer, streamed via log://entry.
-  // Like VS Code's Output panel: level filter, text filter, follow tail.
-  import { tick } from 'svelte';
-  import { api } from '$lib/api';
+  // Logs: the app's logs, one tab each, and in each tab a choice of the log's
+  // three files (.log, .log.1, .log.2). App = multi-stager.log (always);
+  // Dev = the dev log (while enabled in Settings → Dev); DVR monitor =
+  // dvr-monitor.log (while the DVR monitor is enabled); Power =
+  // power-state.log (while the power supply is enabled). The old `devlog`
+  // view id opens the Dev tab.
   import { app } from '$lib/state/app.svelte';
-  import { confirm, ui } from '$lib/state/ui.svelte';
+  import { ui } from '$lib/state/ui.svelte';
+  import AppLogTab from './AppLogTab.svelte';
+  import DevLogTab from './DevLogTab.svelte';
+  import FileLogTab from './FileLogTab.svelte';
 
-  const MAX_RENDER = 2000;
-  let scroller = $state<HTMLDivElement>();
+  type TabId = typeof ui.logsTab;
+  const tabs = $derived(
+    [
+      { id: 'app' as TabId, label: 'App', icon: 'codicon-output', show: true },
+      { id: 'dev' as TabId, label: 'Dev', icon: 'codicon-debug-console', show: app.settings.devLog },
+      {
+        id: 'dvr' as TabId,
+        label: 'DVR monitor',
+        icon: 'codicon-device-camera-video',
+        show: app.settings.dvrMonitor,
+      },
+      { id: 'power' as TabId, label: 'Power', icon: 'codicon-zap', show: app.settings.powerSupply },
+    ].filter((t) => t.show),
+  );
 
-  const filtered = $derived.by(() => {
-    const q = ui.logSearch.trim().toLowerCase();
-    const list = app.logs.filter(
-      (l) =>
-        (ui.logLevel === 'all' || l.level === ui.logLevel) &&
-        (!q || l.message.toLowerCase().includes(q) || l.source.toLowerCase().includes(q)),
-    );
-    return list.length > MAX_RENDER ? list.slice(list.length - MAX_RENDER) : list;
-  });
-
-  // Follow the tail when new lines arrive (and on mount).
   $effect(() => {
-    void filtered.length;
-    if (ui.logFollow) tick().then(() => scroller && (scroller.scrollTop = scroller.scrollHeight));
+    if (app.settings.activeView === 'devlog' && app.settings.devLog) ui.logsTab = 'dev';
   });
-
-  function onScroll() {
-    if (!scroller) return;
-    const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 30;
-    if (ui.logFollow !== atBottom) ui.logFollow = atBottom;
-  }
-
-  async function clear() {
-    const ok = await confirm({
-      title: 'Clear the log?',
-      message: 'Clears the log view and truncates the log file.',
-      confirmLabel: 'Clear',
-    });
-    if (ok) api.clearLogs();
-  }
-
-  const icon: Record<string, string> = {
-    info: 'codicon-info',
-    warn: 'codicon-warning',
-    error: 'codicon-error',
-    input: 'codicon-keyboard',
-  };
+  // A tab whose feature was turned off falls back to App.
+  const tab = $derived(tabs.some((t) => t.id === ui.logsTab) ? ui.logsTab : 'app');
 </script>
 
-<div class="view-title">
-  <span>Logs</span>
-  <span class="spacer"></span>
-  <select class="input" bind:value={ui.logLevel} title="Level">
-    <option value="all">All</option>
-    <option value="info">Info</option>
-    <option value="warn">Warnings</option>
-    <option value="error">Errors</option>
-    <option value="input">Keyboard input</option>
-  </select>
-  <input class="input search" placeholder="Filter" bind:value={ui.logSearch} />
-  <button
-    class="icon-btn"
-    class:active={ui.logFollow}
-    title="Follow new lines"
-    aria-label="Follow"
-    onclick={() => (ui.logFollow = !ui.logFollow)}
-  >
-    <i class="codicon codicon-fold-down"></i>
-  </button>
-  <button class="icon-btn" title="Open log file" aria-label="Open log file" onclick={() => api.openPath('log')}>
-    <i class="codicon codicon-go-to-file"></i>
-  </button>
-  <button class="icon-btn" title="Clear log" aria-label="Clear log" onclick={clear}>
-    <i class="codicon codicon-clear-all"></i>
-  </button>
-</div>
+<div class="view-title"><span>Logs</span></div>
 
-<div class="log mono selectable" bind:this={scroller} onscroll={onScroll}>
-  {#each filtered as l (l.seq)}
-    <div class="line lvl-{l.level}">
-      <span class="time">{l.time}</span>
-      <i class="codicon {icon[l.level]} lvl"></i>
-      <span class="src">[{l.source}]</span>
-      <span class="msg">{l.message}</span>
-    </div>
-  {:else}
-    <div class="dim pad">No log lines{ui.logSearch || ui.logLevel !== 'all' ? ' match the filter' : ''}.</div>
+<div class="tabstrip" role="tablist">
+  {#each tabs as t (t.id)}
+    <button
+      class="tab"
+      class:active={tab === t.id}
+      role="tab"
+      aria-selected={tab === t.id}
+      onclick={() => (ui.logsTab = t.id)}
+    >
+      <i class="codicon {t.icon}"></i>
+      {t.label}
+      {#if t.id === 'dev' && app.devLog.recording}
+        <i class="codicon codicon-record rec" title="Recording"></i>
+      {/if}
+    </button>
   {/each}
 </div>
 
+<div class="pane">
+  {#if tab === 'dev'}
+    <DevLogTab />
+  {:else if tab === 'dvr'}
+    <FileLogTab kind="dvr" empty="The DVR monitor hasn't written dvr-monitor.log yet." />
+  {:else if tab === 'power'}
+    <FileLogTab kind="power" empty="No power output change has been logged yet." />
+  {:else}
+    <AppLogTab />
+  {/if}
+</div>
+
 <style>
-  .search {
-    width: 200px;
-    text-transform: none;
-  }
-  select.input {
-    text-transform: none;
-    letter-spacing: normal;
-  }
-  .log {
+  .pane {
     flex: 1;
     min-height: 0;
-    overflow: auto;
-    padding: 4px 0;
-    border-top: 1px solid var(--border);
-    background: var(--bg-panel);
-    font-size: 12px;
-    line-height: 18px;
-  }
-  .line {
     display: flex;
-    gap: 8px;
-    padding: 0 16px;
-    white-space: pre-wrap;
-    word-break: break-word;
+    flex-direction: column;
   }
-  .line:hover {
-    background: var(--bg-hover);
-  }
-  .time {
-    color: var(--fg-dim);
-    flex-shrink: 0;
-  }
-  .lvl {
-    font-size: 13px !important;
-    margin-top: 2px;
-    color: var(--info);
-    flex-shrink: 0;
-  }
-  .lvl-warn .lvl,
-  .lvl-warn .msg {
-    color: var(--warn-fg);
-  }
-  .lvl-error .lvl,
-  .lvl-error .msg {
-    color: var(--fail-fg);
-  }
-  .lvl-input .lvl {
-    color: var(--fg-muted);
-  }
-  .src {
-    color: var(--fg-muted);
-    flex-shrink: 0;
-  }
-  .pad {
-    padding: 8px 16px;
+  .rec {
+    color: var(--fail);
+    font-size: 11px !important;
   }
 </style>

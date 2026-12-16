@@ -8,22 +8,25 @@
 
   const maintenance: Item = { id: 'maintenance', icon: 'codicon-tools', title: 'Maintenance' };
   const logs: Item = { id: 'logs', icon: 'codicon-output', title: 'Logs' };
-  const tracker: Item = { id: 'tracker', icon: 'codicon-table', title: 'Tracker' };
-  // Maintenance, Tracker and Logs can be hidden in Settings → General.
+  // Database (tracker + DVR CSVs); its view id stays 'tracker'.
+  const tracker: Item = { id: 'tracker', icon: 'codicon-database', title: 'Database' };
+  // Maintenance, Database and Logs can be hidden in Settings → General. Logs
+  // still shows while the dev log, DVR monitor or power supply is on (its Dev /
+  // DVR monitor / Power tabs).
   const base = $derived<Item[]>([
     { id: 'devices', icon: 'codicon-terminal', title: 'Devices' },
     { id: 'setup', icon: 'codicon-plug', title: 'Setup — ports & staging steps' },
     ...(app.settings.showMaintenance ? [maintenance] : []),
     ...(app.settings.showTracker ? [tracker] : []),
-    ...(app.settings.showLogs ? [logs] : []),
+    ...(app.settings.showLogs || app.settings.devLog || app.settings.dvrMonitor || app.settings.powerSupply
+      ? [logs]
+      : []),
   ]);
-  const devLog: Item = { id: 'devlog', icon: 'codicon-debug-console', title: 'Dev Log' };
   const power: Item = { id: 'power', icon: 'codicon-zap', title: 'Power Supply' };
   const dvr: Item = { id: 'dvr', icon: 'codicon-device-camera-video', title: 'DVR Monitor' };
   // Dev-only views, shown while enabled in Settings → Dev.
   const top = $derived([
     ...base,
-    ...(app.settings.devLog ? [devLog] : []),
     ...(app.settings.powerSupply ? [power] : []),
     ...(app.settings.dvrMonitor ? [dvr] : []),
   ]);
@@ -32,7 +35,8 @@
     { id: 'settings', icon: 'codicon-settings-gear', title: 'Settings' },
   ];
 
-  const active = $derived(app.settings.activeView);
+  // The old Dev Log view id now opens Logs → Dev.
+  const active = $derived(app.settings.activeView === 'devlog' ? 'logs' : app.settings.activeView);
 
   function select(id: string) {
     if (id !== active) api.updateSettings({ activeView: id });

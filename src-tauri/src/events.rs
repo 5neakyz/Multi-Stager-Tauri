@@ -13,7 +13,7 @@ pub const STEPS: &str = "state://steps";
 pub const PORTS: &str = "state://ports";
 pub const TRACKER: &str = "state://tracker";
 pub const CONNECTING: &str = "state://connecting";
-/// `{ logPath, trackerPath }` after either file moves.
+/// `{ logPath, trackerPath, recordsDir }` after the log or records folder moves.
 pub const PATHS: &str = "state://paths";
 /// `DevLogStatus` when dev log recording starts / stops or its file moves.
 pub const DEVLOG: &str = "state://devlog";
@@ -25,6 +25,11 @@ pub const DVR: &str = "state://dvr";
 pub const DVR_CHANGE: &str = "dvr://change";
 /// Port name (or null = all): the DVR view's change lines were cleared.
 pub const DVR_CLEARED: &str = "dvr://cleared";
+/// The DVR results CSV (`dvr_records.csv`) changed: the complete [`crate::dvr::DvrResults`].
+pub const DVR_RESULTS: &str = "state://dvr-results";
+
+/// `BackupStatus` after every change to the records backup.
+pub const BACKUP: &str = "state://backup";
 
 pub const TERMINAL_DATA: &str = "terminal://data";
 pub const TERMINAL_CLEARED: &str = "terminal://cleared";

@@ -15,6 +15,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::auto::AutoSession;
+use crate::backup::{Backup, BackupStatus};
 use crate::device::manager::DeviceManager;
 use crate::device::{DeviceEvents, DeviceView};
 use crate::devlog::{self, DevLogEntry, DevLogStatus};
@@ -37,9 +38,11 @@ pub struct AppState {
     pub data_dir: PathBuf,
     /// Shared log folder used when no custom one is set.
     pub default_log_dir: PathBuf,
-    /// Folder of the tracker CSV when no custom path is set: the shared log
-    /// folder, or the data folder if that can't be created.
-    default_tracker_dir: PathBuf,
+    /// Records folder used when no custom one is set: the shared `records`
+    /// folder in ProgramData, or the data folder if that can't be created.
+    pub default_records_dir: PathBuf,
+    /// Folder of the record-keeping CSVs (tracker, DVR results) in use now.
+    records_dir: Mutex<PathBuf>,
     settings_path: PathBuf,
     pub settings: Mutex<Settings>,
     pub ports: Mutex<Vec<PortInfo>>,
@@ -61,6 +64,8 @@ pub struct AppState {
     pub power: PowerSupply,
     /// DVR monitor (Settings → Dev → DVR monitor).
     pub dvr: DvrMonitor,
+    /// Records backup to a network folder (Settings → Files → Backups).
+    pub backup: Backup,
 }
 
 /// Where the log and tracker files currently are (`state://paths`).
@@ -69,6 +74,7 @@ pub struct AppState {
 pub struct PathsView {
     pub log_path: Option<String>,
     pub tracker_path: String,
+    pub records_dir: String,
 }
 
 /// Everything the UI needs to render from scratch.
@@ -79,6 +85,7 @@ pub struct AppSnapshot {
     pub data_dir: String,
     pub log_path: Option<String>,
     pub tracker_path: String,
+    pub records_dir: String,
     pub settings: Settings,
     pub steps: Vec<StepView>,
     pub ports: Vec<PortInfo>,
@@ -93,27 +100,75 @@ pub struct AppSnapshot {
     pub power: PowerView,
     pub dvr: Vec<DvrView>,
     pub dvr_changes: Vec<DvrChange>,
+    pub backup: BackupStatus,
+}
+
+/// Give record CSVs written before 1.7 (`tracker_log.csv`, `dvr_log.csv`)
+/// their new names, so they aren't mistaken for log files.
+fn rename_old_records(dir: &std::path::Path) {
+    tracker::rename_csv(dir, tracker::OLD_FILE_NAME, tracker::FILE_NAME, "tracker");
+    tracker::rename_csv(dir, crate::dvr::OLD_RESULTS_FILE, crate::dvr::RESULTS_FILE, "dvr");
 }
 
 impl AppState {
-    pub fn new(app: AppHandle, data_dir: PathBuf, default_log_dir: PathBuf) -> Self {
+    pub fn new(
+        app: AppHandle,
+        data_dir: PathBuf,
+        default_log_dir: PathBuf,
+        default_records_dir: PathBuf,
+        records_dir: PathBuf,
+    ) -> Self {
         let settings_path = data_dir.join("settings.json");
         let settings = Settings::load(&settings_path);
-        // The tracker sits beside the log in the shared ProgramData folder.
-        let default_tracker_dir = if crate::prepare_log_dir(&default_log_dir) {
-            default_log_dir.clone()
-        } else {
-            data_dir.clone()
-        };
-        if settings.tracker_path.is_none() && default_tracker_dir != data_dir {
-            tracker::migrate(&data_dir, &default_tracker_dir);
+        match settings.legacy_tracker_path.as_deref().filter(|p| !p.trim().is_empty()) {
+            // Records used to live in the log folder (v1.5–1.6) and, before
+            // that, in the data folder: move them to the records folder once.
+            // Skipped once the records folder has a tracker under its new
+            // name, or a leftover old file elsewhere would be moved in beside it.
+            None if !records_dir.join(tracker::FILE_NAME).exists() => {
+                for from in [&default_log_dir, &data_dir] {
+                    tracker::migrate_csv(from, &records_dir, tracker::OLD_FILE_NAME, "tracker");
+                }
+            }
+            None => {}
+            // A custom tracker CSV (before 1.7) gave its folder to the records
+            // folder; a file with another name is copied in under the usual one.
+            Some(old) => {
+                // Rename first, so an old `tracker_log.csv` here isn't copied.
+                rename_old_records(&records_dir);
+                let old = PathBuf::from(old);
+                let new = records_dir.join(tracker::FILE_NAME);
+                if old != new && old.is_file() && !new.exists() {
+                    match std::fs::copy(&old, &new) {
+                        Ok(_) => logger::info(
+                            "tracker",
+                            format!("Copied {} to {}", old.display(), new.display()),
+                        ),
+                        Err(e) => logger::warn(
+                            "tracker",
+                            format!("Could not copy {} to {}: {e}", old.display(), new.display()),
+                        ),
+                    }
+                }
+            }
         }
-        let tracker = Tracker::new(settings.tracker_file(&default_tracker_dir));
+        let mut old_dvr = vec![default_log_dir.join(crate::dvr::OLD_DIR_NAME)];
+        if let Some(dir) = logger::dir() {
+            old_dvr.insert(0, dir.join(crate::dvr::OLD_DIR_NAME));
+        }
+        if !records_dir.join(crate::dvr::RESULTS_FILE).exists() {
+            for from in &old_dvr {
+                tracker::migrate_csv(from, &records_dir, crate::dvr::OLD_RESULTS_FILE, "dvr");
+            }
+        }
+        rename_old_records(&records_dir);
+        let tracker = Tracker::new(records_dir.join(tracker::FILE_NAME));
         let s = Self {
             app,
             data_dir,
             default_log_dir,
-            default_tracker_dir,
+            default_records_dir,
+            records_dir: Mutex::new(records_dir),
             settings_path,
             settings: Mutex::new(settings),
             ports: Mutex::new(Vec::new()),
@@ -130,6 +185,7 @@ impl AppState {
             expectations: Mutex::new(Expectations::default()),
             power: PowerSupply::default(),
             dvr: DvrMonitor::default(),
+            backup: Backup::default(),
         };
         s.recompute_expectations();
         s
@@ -142,6 +198,7 @@ impl AppState {
             data_dir: self.data_dir.to_string_lossy().into_owned(),
             log_path: logger::path().map(|p| p.to_string_lossy().into_owned()),
             tracker_path: self.tracker.path().to_string_lossy().into_owned(),
+            records_dir: self.records_dir().to_string_lossy().into_owned(),
             steps: step_views(&settings.steps),
             settings,
             ports: self.ports.lock().unwrap().clone(),
@@ -156,6 +213,7 @@ impl AppState {
             power: self.power.view(),
             dvr: self.dvr.views(),
             dvr_changes: self.dvr.changes(),
+            backup: self.backup.status(self),
         }
     }
 
@@ -242,6 +300,7 @@ impl AppState {
             PathsView {
                 log_path: logger::path().map(|p| p.to_string_lossy().into_owned()),
                 tracker_path: self.tracker.path().to_string_lossy().into_owned(),
+                records_dir: self.records_dir().to_string_lossy().into_owned(),
             },
         );
     }
@@ -253,9 +312,7 @@ impl AppState {
     /// Start / stop dev log recording, in the current log folder. Recording
     /// is not saved: it is off after every launch.
     pub fn set_dev_log_recording(&self, on: bool) -> Result<(), String> {
-        let dir = logger::path()
-            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-            .unwrap_or_else(|| self.data_dir.clone());
+        let dir = logger::dir().unwrap_or_else(|| self.data_dir.clone());
         let version = self.app.package_info().version.to_string();
         devlog::set_enabled(on, &dir, &version)?;
         if on {
@@ -323,7 +380,7 @@ impl AppState {
             None => self.default_log_dir.clone(),
         };
         if dir.is_none() {
-            crate::prepare_log_dir(&folder);
+            crate::prepare_shared_dir(&folder);
         }
         let file = folder.join(logger::FILE_NAME);
         logger::set_path(&file)?;
@@ -348,32 +405,98 @@ impl AppState {
 
     // ---- tracker --------------------------------------------------------------
 
-    pub fn tracker_path_changed(&self) -> Result<(), String> {
-        let path = self.settings.lock().unwrap().tracker_file(&self.default_tracker_dir);
-        self.tracker.set_path(path)?;
+    /// The folder of the record-keeping CSVs in use now.
+    pub fn records_dir(&self) -> PathBuf {
+        self.records_dir.lock().unwrap().clone()
+    }
+
+    /// Write the records (tracker and DVR results CSVs) to `dir` (`None` =
+    /// shared default, ProgramData). Files already in the old folder stay
+    /// there. The setting is only saved once the new folder can be used.
+    pub fn set_records_dir(&self, dir: Option<String>) -> Result<(), String> {
+        let dir = dir.filter(|d| !d.trim().is_empty());
+        let folder = match dir.as_deref() {
+            Some(d) => PathBuf::from(d),
+            None => self.default_records_dir.clone(),
+        };
+        if dir.is_none() {
+            crate::prepare_shared_dir(&folder);
+        }
+        std::fs::create_dir_all(&folder)
+            .map_err(|e| format!("Cannot use {}: {e}", folder.display()))?;
+        rename_old_records(&folder);
+        // The PC keeps its bench number when the records folder moves.
+        crate::backup::BackupSettings::copy_to(&self.records_dir(), &folder);
+        self.tracker.set_path(folder.join(tracker::FILE_NAME))?;
+        *self.records_dir.lock().unwrap() = folder.clone();
+        self.with_settings(|s| {
+            s.records_dir = dir;
+            Ok(())
+        })?;
         self.last_tracked.lock().unwrap().clear();
         self.emit_tracker();
+        self.dvr.emit_results(&self.app);
         self.emit_paths();
+        self.backup.emit(&self.app);
+        logger::info("app", format!("Records folder now {}", folder.display()));
         Ok(())
+    }
+
+    /// A unit's checks all went green after staging: mark its stage record
+    /// Passed (with the time to pass) and write its tracker row now.
+    pub fn stage_passed(&self, port: &str) {
+        let Some(shared) = self.devices.shared(port) else {
+            return;
+        };
+        let fields = {
+            let mut s = shared.lock().unwrap();
+            if let Some(r) = s.stage.as_mut() {
+                r.pass(std::time::Instant::now());
+            }
+            s.fields.clone()
+        };
+        if fields.imei.is_some() {
+            self.track_screen(port, &fields);
+        }
     }
 
     /// Record a screen for `port` through the upsert rules (doc 02 §11).
     pub fn track_screen(&self, port: &str, fields: &ScreenFields) -> bool {
-        let (fw, pers) = match self.devices.shared(port) {
+        let mut fields = fields.clone();
+        let (fw, pers, stage) = match self.devices.shared(port) {
             Some(s) => {
-                let s = s.lock().unwrap();
-                (s.pushed_firmware.clone(), s.pushed_personality.clone())
+                let mut s = s.lock().unwrap();
+                // FW version, BT name and satellites are on the status screen:
+                // take the last-known values when this screen doesn't show them.
+                if s.fields.imei.is_some() && s.fields.imei == fields.imei {
+                    let known = s.fields.clone();
+                    fields.fw_version = fields.fw_version.or(known.fw_version);
+                    fields.bt_name = fields.bt_name.or(known.bt_name);
+                    fields.num_sats = fields.num_sats.or(known.num_sats);
+                }
+                let stage = match (fields.imei.as_deref(), s.stage.as_mut()) {
+                    (Some(imei), Some(r)) => r.info_for(imei),
+                    _ => None,
+                };
+                (s.pushed_firmware.clone(), s.pushed_personality.clone(), stage)
             }
-            None => (None, None),
+            None => (None, None, None),
         };
         let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-        let Some(row) = tracker::record_for(fields, fw.as_deref(), pers.as_deref(), now) else {
+        let Some(row) =
+            tracker::record_for(&fields, fw.as_deref(), pers.as_deref(), stage.as_ref(), now)
+        else {
             return false;
         };
-        // Skip identical screens (ignoring the timestamp).
+        // Skip identical screens (ignoring the timestamp and the satellite
+        // count, which ticks every second).
         {
+            let same = |a: &[String], b: &[String]| {
+                a.len() == b.len()
+                    && (1..a.len()).all(|i| i == tracker::COL_NUM_SATS || a[i] == b[i])
+            };
             let mut last = self.last_tracked.lock().unwrap();
-            if last.get(port).is_some_and(|prev| prev[1..] == row[1..]) {
+            if last.get(port).is_some_and(|prev| same(prev, &row)) {
                 return true;
             }
             last.insert(port.to_string(), row.clone());
@@ -405,6 +528,8 @@ impl AppState {
     // ---- lifecycle ------------------------------------------------------------
 
     pub fn shutdown(&self) {
+        // No new backup runs; a run in progress is not waited for.
+        self.backup.shutdown();
         // Leave units at the main menu, not on the live DVR screen.
         self.dvr.shutdown(&self.app);
         // Leave the bench supply OFF if a power cycle was running.

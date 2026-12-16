@@ -14,6 +14,9 @@
 //!   and the next line starts `GPS err`. A blank or missing BT name falls back
 //!   to `BLE name`.
 //! * The family banner may end in one letter.
+//! * `num_sats` (`Num Sats :17`, Status screen) is new, for the tracker CSV.
+//!   It ticks every second, so [`ScreenFields::merge_from`] updates it
+//!   without reporting a change.
 
 use std::sync::LazyLock;
 
@@ -32,6 +35,8 @@ pub struct ScreenFields {
     pub fw_version: Option<String>,
     pub family: Option<String>,
     pub bt_name: Option<String>,
+    /// Satellites in view (`Num Sats`).
+    pub num_sats: Option<String>,
 }
 
 macro_rules! re {
@@ -63,6 +68,7 @@ re!(FAMILY, r"(?m)^[ \t]*([A-Z]{2,4}[0-9]{1,3}[A-Z]?)\s+Time\b");
 // `[ \t]*`, not `\s*`: a blank name must not take the next line's first word.
 re!(BT_NAME, r"(?i)\bBT[ \t]+name[ \t]*[:：][ \t]*(\S+)");
 re!(BLE_NAME, r"(?i)\bBLE[ \t]+name[ \t]*[:：][ \t]*(\S+)");
+re!(NUM_SATS, r"(?i)\bNum[ \t]*Sats[ \t]*[:：][ \t]*([0-9]+)");
 re!(WS, r"\s+");
 
 fn norm(s: &str) -> String {
@@ -86,6 +92,7 @@ pub fn parse(text: &str) -> ScreenFields {
         fw_version: cap1(&FW_VERSION).or_else(|| cap1(&STATUS_VER)),
         family: cap1(&FAMILY),
         bt_name: cap1(&BT_NAME).or_else(|| cap1(&BLE_NAME)),
+        num_sats: cap1(&NUM_SATS),
     }
 }
 
@@ -107,7 +114,8 @@ fn title_case(s: &str) -> String {
 impl ScreenFields {
     /// Merge newer values over older ones (keeps last-known values for the
     /// device card when the screen changes to e.g. the main menu).
-    /// Returns true if anything changed.
+    /// Returns true if anything changed, except `num_sats`: it changes every
+    /// second on the status screen and is updated silently.
     pub fn merge_from(&mut self, newer: &ScreenFields) -> bool {
         let mut changed = false;
         macro_rules! m {
@@ -127,6 +135,9 @@ impl ScreenFields {
         m!(fw_version);
         m!(family);
         m!(bt_name);
+        if newer.num_sats.is_some() {
+            self.num_sats = newer.num_sats.clone();
+        }
         changed
     }
 }
@@ -224,5 +235,17 @@ BLEVer\t\t:1.2.2\t\tBLE name\t:LE-SG301S-846960\n";
         assert_eq!(a.imei.as_deref(), Some("123456789012345"));
         assert_eq!(a.gprs.as_deref(), Some("Connected"));
         assert!(!a.merge_from(&ScreenFields::default()));
+    }
+
+    #[test]
+    fn num_sats() {
+        let f = parse("GPSFix\t:TRUE\nNum Sats\t:17\t\tCh2 'Unknown'\t:High\t(DPU)\n");
+        assert_eq!(f.num_sats.as_deref(), Some("17"));
+        assert_eq!(parse("Num Sats        :0              Ch2").num_sats.as_deref(), Some("0"));
+        assert_eq!(parse("Main Menu").num_sats, None);
+        // A new satellite count alone is not a change.
+        let mut known = parse("IMEI: 356000000000001\nNum Sats :3");
+        assert!(!known.merge_from(&parse("Num Sats :4")));
+        assert_eq!(known.num_sats.as_deref(), Some("4"));
     }
 }

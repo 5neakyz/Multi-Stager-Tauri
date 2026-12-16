@@ -35,9 +35,17 @@
 //! configured (tests) falls back to the original fixed layout: `SIM2` needs
 //! Ctrl X, `SIM4` is unresponsive, the rest are standard SG14s.
 //!
-//! DVR: every family has the DVR Commissioning screen (`ESC 9 e o`). Its
-//! DVR comes up over ~36 s after a boot (cameras one by one); the device's
-//! [`SimDvr`] option can make one camera stay in fault, or leave the DVR out.
+//! DVR: every family has the DVR Commissioning screen (`ESC 9 e o`). After a
+//! boot the DVR follows the timeline of the real bench logs
+//! (`docs/example_logs/dvr_test_*`, see [`SimTransport::dvr_state`]):
+//! identified at ~33 s, `Connected` at ~36 s, storage then (4000GB ~107 s
+//! later), cameras' UIDs and models one by one, all cameras OK by ~100 s. The
+//! device's [`SimDvr`] option can make one camera fault or leave the DVR out;
+//! [`SimStorage`] picks the drive size or none.
+//!
+//! Bench power: switching the simulated supply (`SIMPSU`) ON / OFF powers
+//! the simulated mains units ([`set_bench_power`]): OFF goes silent, ON
+//! cold-boots them, so a power cycle looks like the real bench.
 //!
 //! Persistent "flash" (firmware, server IP, personality, root key) is kept per
 //! port for the lifetime of the app, so reconnecting shows staged values. The
@@ -52,7 +60,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use self::profile::{BootInfo, BootKind, DvrSim, FirmwareInstall, Gprs, StatusInfo};
+use self::profile::{BootInfo, BootKind, CamSim, DvrSim, FirmwareInstall, Gprs, StatusInfo};
 use super::transport::Transport;
 use crate::parsing::personality;
 use crate::protocol::xmodem::{self, ACK, CAN, EOT, NAK, PAD, SOH, STX};
@@ -97,6 +105,37 @@ pub enum SimDvr {
     None,
 }
 
+/// The simulated DVR's storage drive (Settings → Dev, per device).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SimStorage {
+    /// `1000GB`, reported as the DVR connects.
+    #[default]
+    Gb1000,
+    /// `4000GB`, reported about 107 s after it connects (as on the bench).
+    Gb4000,
+    /// Never reported (`Not reported by DVR`): the production check fails.
+    None,
+}
+
+/// Simulated bench supply output (`SIMPSU`) and a change counter. `None`
+/// until it is first switched: units are powered.
+static BENCH_POWER: Mutex<(Option<bool>, u64)> = Mutex::new((None, 0));
+
+/// The simulated supply switched its output: mains units power down / boot.
+// Only called by the simulated supply outside unit tests.
+#[cfg_attr(test, allow(dead_code))]
+pub fn set_bench_power(on: bool) {
+    let mut p = BENCH_POWER.lock().unwrap();
+    if p.0 != Some(on) {
+        *p = (Some(on), p.1 + 1);
+    }
+}
+
+fn bench_power() -> (Option<bool>, u64) {
+    *BENCH_POWER.lock().unwrap()
+}
+
 /// How fast simulated units run (Settings → Dev).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -136,6 +175,9 @@ pub struct SimDevice {
     /// Older settings files have no DVR option: fitted.
     #[serde(default)]
     pub dvr: SimDvr,
+    /// The DVR's storage drive (older settings files: 1000GB).
+    #[serde(default)]
+    pub dvr_storage: SimStorage,
 }
 
 impl SimDevice {
@@ -157,6 +199,7 @@ impl SimDevice {
             behaviour,
             imei: format!("3500000000{id:05}"),
             dvr: SimDvr::Fitted,
+            dvr_storage: SimStorage::Gb1000,
         }
     }
 }
@@ -262,11 +305,18 @@ pub fn describe(d: &SimDevice) -> String {
         SimBehaviour::NoGps => " · never gets GPS",
         SimBehaviour::OnBattery => " · on battery (sleeps)",
     };
-    let b = match d.dvr {
+    let mut b = match d.dvr {
         SimDvr::Fitted => b.to_string(),
         SimDvr::CameraFault => format!("{b} · DVR camera fault"),
         SimDvr::None => format!("{b} · no DVR"),
     };
+    if d.dvr != SimDvr::None {
+        match d.dvr_storage {
+            SimStorage::Gb1000 => {}
+            SimStorage::Gb4000 => b.push_str(" · DVR 4000GB"),
+            SimStorage::None => b.push_str(" · DVR no storage"),
+        }
+    }
     format!(
         "Simulated {}{b} · IMEI …{}",
         d.model.label(),
@@ -368,12 +418,28 @@ const WAKE_MS: u64 = 6_000;
 /// How often the sim prints a bare `GETVER,F`: noise the app must tolerate.
 /// Nothing in the app may rely on it.
 const GETVER_EVERY_MS: u64 = 10_000;
-/// DVR after a boot (realistic ms): answers and reports `Connected`, then
-/// camera *i* is detected at `FIRST + i × GAP` and turns `03`/`00` `OK` later.
-const DVR_CONNECT_MS: u64 = 8_000;
-const DVR_CAMERA_FIRST_MS: u64 = 15_000;
-const DVR_CAMERA_GAP_MS: u64 = 5_000;
-const DVR_CAMERA_OK_MS: u64 = 6_000;
+/// DVR after a boot (realistic ms, from `docs/example_logs/dvr_test_3`):
+/// type / MAC / F/W read, cameras detected without UIDs; then `Connected`.
+const DVR_IDENTIFY_MS: u64 = 33_000;
+const DVR_CONNECT_MS: u64 = 36_000;
+/// Battery: `Fault/Standby` until it starts charging; +25 mV per step.
+const DVR_CHARGING_MS: u64 = 41_000;
+const DVR_BATTERY_STEP_MS: u64 = 180_000;
+/// 4000GB drives were reported this long after `Connected` (1000GB at once).
+const DVR_STORAGE_4TB_MS: u64 = 107_000;
+/// Blank analog hub line from identification until this long after boot.
+const DVR_HUB_BLANK_UNTIL_MS: u64 = 280_000;
+/// Per camera (Front, Right, Rear, Left): STATUS 01 at, UID read at, full
+/// model at, OK (03/00) at. Test 3 / test 2 timings, all ending OK.
+const DVR_CAMERA_TIMES: [(u64, u64, u64, u64); 4] = [
+    (68_000, 65_000, 65_000, 78_000),
+    (51_000, 55_000, 60_000, 100_000),
+    (46_000, 44_000, 44_000, 92_000),
+    (51_000, 55_000, 60_000, 100_000),
+];
+/// Camera-fault option: the Right camera never reaches 03 and reports ERR 02
+/// (fault 200) from this point, like test 1's Front camera.
+const DVR_CAMERA_ERR_MS: u64 = 120_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Screen {
@@ -462,8 +528,9 @@ pub struct SimTransport {
     /// Next stray `GETVER,F`.
     next_noise: Option<Instant>,
     dvr: SimDvr,
-    /// `DVR Last Server Connection`: goes up on every redraw.
-    dvr_counter: u32,
+    dvr_storage: SimStorage,
+    /// Last [`bench_power`] change this unit has followed.
+    power_gen: u64,
 }
 
 impl SimTransport {
@@ -506,10 +573,14 @@ impl SimTransport {
             deaf_until: None,
             next_noise: None,
             dvr: dev.dvr,
-            dvr_counter: 0,
+            dvr_storage: dev.dvr_storage,
+            power_gen: bench_power().1,
         };
         if sim.kind == SimBehaviour::OnBattery {
             sim.mode = Mode::Asleep { waking: false };
+        } else if bench_power().0 == Some(false) {
+            // Plugged in but the bench supply is OFF: silent until power ON.
+            sim.present = false;
         }
         if sim.model == SimModel::Sg301 {
             sim.next_noise = Some(now + sim.t(GETVER_EVERY_MS));
@@ -593,6 +664,11 @@ impl SimTransport {
                 Control::Pull => self.pull(),
                 Control::Insert => self.insert(),
             }
+        }
+        let (power, generation) = bench_power();
+        if generation != self.power_gen {
+            self.power_gen = generation;
+            self.apply_bench_power(power);
         }
 
         let now = Instant::now();
@@ -800,6 +876,22 @@ impl SimTransport {
         self.mode = Mode::Idle;
         self.rx.clear();
         self.deaf_until = None;
+    }
+
+    /// The bench supply switched: mains units go silent (OFF) or cold-boot
+    /// (ON). A pulled unit stays out; battery units don't care.
+    fn apply_bench_power(&mut self, power: Option<bool>) {
+        if self.kind == SimBehaviour::OnBattery {
+            return;
+        }
+        match power {
+            Some(false) => self.pull(),
+            Some(true) if unit_present(&self.name) => {
+                self.present = true;
+                self.boot_now(BootKind::Cold);
+            }
+            _ => {}
+        }
     }
 
     /// A new unit: random IMEI, factory flash, power-on boot log.
@@ -1241,58 +1333,75 @@ impl SimTransport {
         self.emit(&s);
     }
 
-    /// What the DVR shows now, from the time since the unit booted.
+    /// The DVR's MAC, fixed per port (`BA27EBFFFE` + 6 hex digits).
+    fn dvr_mac(&self) -> String {
+        let n = self
+            .name
+            .bytes()
+            .fold(0x5D8D73u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+        format!("BA27EBFFFE{:06X}", n & 0xFF_FFFF)
+    }
+
+    /// What the DVR shows now, from the time since the unit booted
+    /// (timeline: the `DVR_*_MS` constants, from the real bench logs).
     fn dvr_state(&self) -> DvrSim {
         let up = self.boot.elapsed();
         let at = |ms: u64| up >= self.t(ms);
-        if self.dvr == SimDvr::None || !at(DVR_CONNECT_MS) {
-            return DvrSim {
-                connected: false,
-                cameras: [None; 4],
-                fault: 0,
-                cameras_on: false,
-                last_server_secs: 0,
+        if self.dvr == SimDvr::None || !at(DVR_IDENTIFY_MS) {
+            return DvrSim::absent();
+        }
+        let connected = at(DVR_CONNECT_MS);
+        let faulty_cam = self.dvr == SimDvr::CameraFault;
+        let mut cameras = [CamSim::NotDetected; 4];
+        for (i, cam) in cameras.iter_mut().enumerate() {
+            let (s01, uid, model, ok) = DVR_CAMERA_TIMES[i];
+            let status = if at(s01) && connected { "01" } else { "00" };
+            *cam = if !at(uid) || !connected {
+                CamSim::Unknown { status }
+            } else if faulty_cam && i == 1 {
+                CamSim::Known {
+                    status,
+                    err: if at(DVR_CAMERA_ERR_MS) { "02" } else { "00" },
+                    full_model: at(model),
+                }
+            } else {
+                CamSim::Known {
+                    status: if at(ok) { "03" } else { status },
+                    err: "00",
+                    full_model: at(model),
+                }
             };
         }
-        let mut cameras = [None; 4];
-        for (i, cam) in cameras.iter_mut().enumerate() {
-            let found = DVR_CAMERA_FIRST_MS + i as u64 * DVR_CAMERA_GAP_MS;
-            let faulty = self.dvr == SimDvr::CameraFault && i == 1;
-            if at(found) {
-                *cam = Some(if at(found + DVR_CAMERA_OK_MS) && !faulty {
-                    ("03", "00")
-                } else {
-                    ("01", "02")
-                });
-            }
-        }
-        let any_bad = cameras.iter().flatten().any(|c| *c != ("03", "00"));
-        let all_found = cameras.iter().all(|c| c.is_some());
-        let fault = if any_bad {
-            200
-        } else if !all_found {
-            20
+        let battery = if !connected {
+            (0, 0, "Test")
+        } else if !at(DVR_CHARGING_MS) {
+            (3, 3712, "Fault/Standby")
         } else {
-            0
+            let steps = up.saturating_sub(self.t(DVR_CHARGING_MS)).as_secs_f64()
+                / self.t(DVR_BATTERY_STEP_MS).as_secs_f64().max(f64::EPSILON);
+            (1, (3764 + 25 * steps as u32).min(4100), "Charging")
         };
+        let storage = match self.dvr_storage {
+            _ if !connected => None,
+            SimStorage::Gb1000 => Some("1000GB"),
+            SimStorage::Gb4000 => at(DVR_CONNECT_MS + DVR_STORAGE_4TB_MS).then_some("4000GB"),
+            SimStorage::None => None,
+        };
+        let fault = if faulty_cam && connected && at(DVR_CAMERA_ERR_MS) { 200 } else { 0 };
         DvrSim {
-            connected: true,
-            cameras,
+            identified: true,
+            connected,
+            mac: self.dvr_mac(),
+            battery,
             fault,
-            cameras_on: fault == 0,
-            last_server_secs: self.dvr_counter,
+            analog_hub: if at(DVR_HUB_BLANK_UNTIL_MS) { "Not found" } else { "" },
+            storage,
+            cameras,
         }
     }
 
     fn draw_dvr(&mut self) {
-        let state = self.dvr_state();
-        if state.connected {
-            self.dvr_counter += 1;
-        }
-        let s = profile::dvr_screen(&DvrSim {
-            last_server_secs: if state.connected { self.dvr_counter } else { 0 },
-            ..state
-        });
+        let s = profile::dvr_screen(&self.dvr_state());
         self.emit(&s);
     }
 

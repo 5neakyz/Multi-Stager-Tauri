@@ -66,6 +66,9 @@ pub const AUTO_POLL: Duration = Duration::from_millis(100);
 pub const DVR_ENTER_WAIT: Duration = Duration::from_secs(3);
 /// DVR monitor: entry attempts (the first plus two retries).
 pub const DVR_ENTER_ATTEMPTS: u32 = 3;
+/// DVR monitor: wait for the IMEI on the status screen before opening the
+/// DVR screen, when it isn't known yet.
+pub const DVR_IMEI_WAIT: Duration = Duration::from_secs(6);
 /// DVR monitor: no frame for this long (≈3 missed 1 s redraws) → "stale" (amber).
 pub const DVR_STALE: Duration = Duration::from_secs(3);
 /// DVR monitor: no frame for this long with the power ON → re-enter the screen.

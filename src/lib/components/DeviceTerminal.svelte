@@ -9,16 +9,37 @@
   // and nothing is missed whichever arrives first.
   //
   // Keystrokes go to Rust (send_input), which maps them (Backspace → 0x08…)
-  // and decides the targets (broadcast setting).
-  import { onMount } from 'svelte';
+  // and decides the targets (broadcast setting). Units the DVR monitor has
+  // locked receive nothing; a banner over the terminal says so.
+  import { onDestroy, onMount } from 'svelte';
   import { Terminal } from '@xterm/xterm';
   import { FitAddon } from '@xterm/addon-fit';
   import { api } from '$lib/api';
+  import { unlockDvrKeys } from '$lib/dvrKeys';
   import { decodeBase64, subscribeTerminal } from '$lib/terminalBus';
 
   let { port, onfocus }: { port: string; onfocus?: () => void } = $props();
 
   let host: HTMLDivElement;
+
+  // ---- "keys locked" banner -------------------------------------------------------
+  const LOCK_BANNER_MS = 5000;
+  let locked = $state<string[]>([]);
+  let lockTimer: ReturnType<typeof setTimeout> | undefined;
+  const selfLocked = $derived(locked.includes(port));
+  function showLocked(ports: string[]) {
+    locked = ports;
+    clearTimeout(lockTimer);
+    lockTimer = setTimeout(() => (locked = []), LOCK_BANNER_MS);
+  }
+  function hideLocked() {
+    clearTimeout(lockTimer);
+    locked = [];
+  }
+  async function unlock() {
+    if (await unlockDvrKeys(port)) hideLocked();
+  }
+  onDestroy(() => clearTimeout(lockTimer));
 
   function themeFromCss() {
     const cs = getComputedStyle(document.documentElement);
@@ -103,7 +124,12 @@
       });
 
     // ---- input ------------------------------------------------------------------
-    term.onData((data) => api.sendInput(data, port));
+    term.onData((data) =>
+      api.sendInput(data, port).then((r) => {
+        if (r?.locked.length) showLocked(r.locked);
+        else if (r?.sent && locked.length) hideLocked();
+      }),
+    );
     term.attachCustomKeyEventHandler((e) => {
       if (e.type !== 'keydown' || !e.ctrlKey) return true;
       const k = e.key.toLowerCase();
@@ -176,9 +202,63 @@
   });
 </script>
 
-<div class="terminal" bind:this={host}></div>
+<div class="wrap">
+  <div class="terminal" bind:this={host}></div>
+  {#if locked.length}
+    <div class="locked" role="alert">
+      <i class="codicon codicon-lock"></i>
+      <span class="text">
+        {#if selfLocked}
+          <b>Keys locked</b>: {port} is being DVR-monitored, so nothing was sent.
+        {:else}
+          <b>Not sent to {locked.join(', ')}</b>: locked by the DVR monitor.
+        {/if}
+      </span>
+      {#if selfLocked}
+        <button class="btn small" onclick={unlock}>
+          <i class="codicon codicon-unlock"></i> Unlock…
+        </button>
+      {/if}
+      <button class="btn secondary small" onclick={() => api.updateSettings({ activeView: 'dvr' })}>
+        DVR Monitor
+      </button>
+      <button class="icon-btn" title="Dismiss" aria-label="Dismiss" onclick={hideLocked}>
+        <i class="codicon codicon-close"></i>
+      </button>
+    </div>
+  {/if}
+</div>
 
 <style>
+  .wrap {
+    position: relative;
+    width: 100%;
+    height: 100%;
+  }
+  .locked {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    top: 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border: 1px solid var(--warn);
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--warn) 22%, var(--bg-elevated));
+    color: var(--fg-strong);
+    font-size: 12px;
+    z-index: 5;
+    box-shadow: 0 2px 8px rgb(0 0 0 / 30%);
+  }
+  .locked .codicon-lock {
+    color: var(--warn-fg);
+  }
+  .locked .text {
+    flex: 1;
+    min-width: 0;
+  }
   .terminal {
     width: 100%;
     height: 100%;

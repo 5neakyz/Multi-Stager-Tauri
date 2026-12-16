@@ -610,86 +610,123 @@ Commissioning field: \r\n",
 
 // ---- DVR Commissioning screen (`ESC 9 e o`) ------------------------------------------------
 
-/// The simulated DVR's four IP cameras: position, UID, model.
-pub(super) const DVR_CAMERAS: [(&str, &str, &str); 4] = [
-    ("Front", "02000BFFFEEC98C9", "MT9D111,IPC-HI3516EV200"),
-    ("Right", "020001FFFE556456", "FH8856V2_GC2053,IPC-FH8852V210"),
-    ("Rear", "02000BFFFEEE77E7", "MT9D111,IPC-HI3516EV200"),
-    ("Left", "020001FFFE90B10B", "FH8856V2_GC2053,IPC-FH8852V210"),
+/// The bench's four IP cameras (from the real logs in
+/// `docs/example_logs/dvr_test_*`): position, UID, full model, the model shown
+/// while the DVR is still reading it (`None` = none shown).
+pub(super) const DVR_CAMERAS: [(&str, &str, &str, Option<&str>); 4] = [
+    ("Front", "5857E8FFFE21FD39", "IPG-7820PSS", None),
+    ("Right", "020001FFFE556456", "FH8856V2_GC2053,IPC-FH8852V210", Some("FH8856V2_GC2053")),
+    ("Rear", "02000BFFFEEE77E7", "MT9D111,IPC-HI3516EV200", None),
+    ("Left", "020001FFFE90B10B", "FH8856V2_GC2053,IPC-FH8852V210", Some("FH8856V2_GC2053")),
 ];
 const DVR_EMPTY_SLOTS: [&str; 4] = ["DFC", "Load", "Cam 7", "Cam 8"];
+pub(super) const DVR_FW: &str = "1.0.1_2.18-9";
+
+/// One IP camera row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CamSim {
+    NotDetected,
+    /// Detected, UID not read yet: `0000000000000000  <status>  00  Analog`.
+    Unknown { status: &'static str },
+    Known {
+        status: &'static str,
+        err: &'static str,
+        /// False while only the first part of the model is shown.
+        full_model: bool,
+    },
+}
 
 /// What the simulated DVR shows at one moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct DvrSim {
+    /// The tracker has read the DVR's type, MAC and F/W.
+    pub identified: bool,
     pub connected: bool,
-    /// `STATUS` / `ERR` per IP camera; `None` = not detected.
-    pub cameras: [Option<(&'static str, &'static str)>; 4],
+    pub mac: String,
+    /// Battery code, millivolts, state text.
+    pub battery: (u8, u32, &'static str),
     pub fault: u32,
-    pub cameras_on: bool,
-    pub last_server_secs: u32,
+    /// `Not found` or blank (real units show both).
+    pub analog_hub: &'static str,
+    /// `1000GB` / `4000GB`; `None` = `Not reported by DVR`.
+    pub storage: Option<&'static str>,
+    pub cameras: [CamSim; 4],
+}
+
+impl DvrSim {
+    /// The screen before the DVR answers (also: no DVR fitted).
+    pub fn absent() -> Self {
+        Self {
+            identified: false,
+            connected: false,
+            mac: String::new(),
+            battery: (0, 0, "Test"),
+            fault: 0,
+            analog_hub: "Not found",
+            storage: None,
+            cameras: [CamSim::NotDetected; 4],
+        }
+    }
 }
 
 fn dvr_fault_text(code: u32) -> &'static str {
     match code {
-        0 => "No fault",
+        0 => "No Error",
         20 => "Camera waiting for IP change",
         21 => "Camera waiting to reboot",
         200 => "One or more cameras in fault",
+        240 => "USB storage absent, not ready or faulty",
         _ => "Fault",
     }
 }
 
-/// The DVR Commissioning frame, laid out like the real capture
-/// (`docs/example_dvr_screen/example.txt`): 13-column labels, a trailing
-/// `, ` after every status flag, two camera row shapes, and the action menu
-/// ending without a line break.
+/// The DVR Commissioning frame, laid out like the real captures
+/// (`tests/fixtures/dvr_bench_1000gb.txt`): 13-column labels, status flags
+/// ending `, ` + two backspaces, the storage size indented further than
+/// `Not reported by DVR`, `Never` for the server connection (no server on the
+/// bench), two camera row shapes, and the action menu ending without a line
+/// break.
 pub(super) fn dvr_screen(d: &DvrSim) -> String {
-    let mut flags = Vec::new();
-    let mut code = 0u8;
-    if d.connected {
-        flags.push("Connected");
-        code |= 0x80;
-        if d.cameras_on {
-            flags.push("Cameras On");
-            code |= 0x20;
-        }
-        flags.push("Requests");
-        code |= 0x01;
-    }
-    let flag_text: String = flags.iter().map(|f| format!("{f}, ")).collect();
     let mut s = String::from("\x1b[2J\t\t DVR Commissioning\r\n\r\n");
     let line = |s: &mut String, label: &str, value: &str| {
-        s.push_str(&format!("{label:<13}{value}\r\n"));
+        s.push_str(format!("{label:<13}{value}").trim_end());
+        s.push_str("\r\n");
     };
-    line(&mut s, "DVR Type", "1 (Standard)");
-    line(&mut s, "DVR MAC", if d.connected { "BA27EBFFFE086FB0" } else { "" });
-    line(&mut s, "DVR Status", &format!("0x{code:02X} ({flag_text})"));
-    if d.connected {
-        line(&mut s, "Battery", "0x03 3944mV (Fault/Standby)");
+    if d.identified {
+        line(&mut s, "DVR Type", "1 (Standard)");
+        line(&mut s, "DVR MAC", &d.mac);
     } else {
-        line(&mut s, "Battery", "0x00 0mV (Unknown)");
+        line(&mut s, "DVR Type", "0 (Unknown)");
+        line(&mut s, "DVR MAC", "0000000000000000");
     }
-    line(
-        &mut s,
-        "Fault Code",
-        &format!("{:<7}({})", d.fault, dvr_fault_text(d.fault)),
-    );
-    line(&mut s, "F/W Version", if d.connected { "1.0.1_2.18-6" } else { "" });
-    line(&mut s, "Analog hub:", "Not found");
-    line(&mut s, "Storage", "Not reported by DVR");
+    if d.connected {
+        line(&mut s, "DVR Status", "0xA1 (Connected, Cameras On, Requests, \x08\x08)");
+    } else {
+        line(&mut s, "DVR Status", "0x00 (Not Connected)");
+    }
+    let (code, mv, state) = d.battery;
+    line(&mut s, "Battery", &format!("0x{code:02X} {mv}mV ({state})"));
+    line(&mut s, "Fault Code", &format!("{:<5}({})", d.fault, dvr_fault_text(d.fault)));
+    line(&mut s, "F/W Version", if d.identified { DVR_FW } else { "" });
+    line(&mut s, "Analog hub:", d.analog_hub);
+    match d.storage {
+        Some(size) => s.push_str(&format!("Storage          {size}\r\n")),
+        None => line(&mut s, "Storage", "Not reported by DVR"),
+    }
     line(&mut s, "Vehicle ID", "");
-    s.push_str(&format!(
-        "DVR Last Server Connection  {}s\r\n\r\n",
-        d.last_server_secs
-    ));
+    s.push_str("DVR Last Server Connection  Never\r\n\r\n");
     s.push_str("Pos         UID                   STATUS   ERR   Model\r\n");
-    for (i, (pos, uid, model)) in DVR_CAMERAS.iter().enumerate() {
+    for (i, (pos, uid, model, partial)) in DVR_CAMERAS.iter().enumerate() {
         match d.cameras[i] {
-            Some((st, err)) => s.push_str(&format!(
-                "{pos:<12}{uid:<22}{st:<9}{err:<6}{model}\r\n"
+            CamSim::NotDetected => s.push_str(&format!("{pos:<6}camera not detected\r\n")),
+            CamSim::Unknown { status } => s.push_str(&format!(
+                "{pos:<12}{:<22}{status:<9}{:<6}Analog\r\n",
+                "0000000000000000", "00"
             )),
-            None => s.push_str(&format!("{pos:<6}camera not detected\r\n")),
+            CamSim::Known { status, err, full_model } => {
+                let m = if full_model { model } else { partial.unwrap_or(model) };
+                s.push_str(&format!("{pos:<12}{uid:<22}{status:<9}{err:<6}{m}\r\n"));
+            }
         }
     }
     for pos in DVR_EMPTY_SLOTS {

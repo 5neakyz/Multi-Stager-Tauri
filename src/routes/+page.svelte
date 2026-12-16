@@ -12,15 +12,18 @@
   import DevicesView from '$lib/views/DevicesView.svelte';
   import SetupView from '$lib/views/SetupView.svelte';
   import MaintenanceView from '$lib/views/MaintenanceView.svelte';
-  import TrackerView from '$lib/views/TrackerView.svelte';
+  import DatabaseView from '$lib/views/DatabaseView.svelte';
   import LogsView from '$lib/views/LogsView.svelte';
-  import DevLogView from '$lib/views/DevLogView.svelte';
   import SettingsView from '$lib/views/SettingsView.svelte';
   import PowerView from '$lib/views/PowerView.svelte';
   import DvrView from '$lib/views/DvrView.svelte';
   import HelpView from '$lib/views/HelpView.svelte';
 
   const view = $derived(app.settings?.activeView ?? 'devices');
+  // Logs also holds the Dev and DVR session tabs, so it is shown for those too.
+  const logsShown = $derived(
+    !!app.settings && (app.settings.showLogs || app.settings.devLog || app.settings.dvrMonitor),
+  );
 </script>
 
 <div class="workbench">
@@ -42,11 +45,9 @@
         {:else if view === 'maintenance' && app.settings.showMaintenance}
           <MaintenanceView />
         {:else if view === 'tracker' && app.settings.showTracker}
-          <TrackerView />
-        {:else if view === 'logs' && app.settings.showLogs}
+          <DatabaseView />
+        {:else if (view === 'logs' && logsShown) || (view === 'devlog' && app.settings.devLog)}
           <LogsView />
-        {:else if view === 'devlog' && app.settings.devLog}
-          <DevLogView />
         {:else if view === 'power' && app.settings.powerSupply}
           <PowerView />
         {:else if view === 'dvr' && app.settings.dvrMonitor}

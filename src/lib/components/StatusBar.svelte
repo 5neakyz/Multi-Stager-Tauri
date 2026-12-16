@@ -5,7 +5,8 @@
   import { onMount } from 'svelte';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { api } from '$lib/api';
-  import { app, readyCount } from '$lib/state/app.svelte';
+  import { ui } from '$lib/state/ui.svelte';
+  import { app, backupWarning, readyCount } from '$lib/state/app.svelte';
   import { bytes, hms, percent } from '$lib/format';
 
   let now = $state(Date.now());
@@ -42,6 +43,16 @@
   );
 
   const go = (v: string) => api.updateSettings({ activeView: v });
+  // Records backup behind (plan §2.9): a quiet icon, no pop-ups.
+  const backupWarn = $derived(backupWarning(now));
+  const openBackups = () => {
+    ui.settingsTab = 'files';
+    go('settings');
+  };
+  const openDevLog = () => {
+    ui.logsTab = 'dev';
+    go('logs');
+  };
 
   // Resize grip in the bottom-right corner: hands the drag to the OS, so it
   // resizes exactly like the window border (min size from tauri.conf.json).
@@ -94,8 +105,13 @@
     {/if}
   </div>
   <div class="side">
+    {#if backupWarn}
+      <button class="item" title="{backupWarn}. Click to open Settings → Files." onclick={openBackups}>
+        <i class="codicon codicon-warning warn"></i> Backup
+      </button>
+    {/if}
     {#if app.devLog.recording}
-      <button class="item" title="Dev log is recording: open the Dev Log view" onclick={() => go('devlog')}>
+      <button class="item" title="Dev log is recording: open Logs → Dev" onclick={openDevLog}>
         <i class="codicon codicon-record rec"></i> Recording
       </button>
     {/if}
@@ -135,6 +151,9 @@
 <style>
   .rec {
     color: var(--fail-fg);
+  }
+  .warn {
+    color: var(--warn-fg);
   }
   .statusbar {
     height: 22px;

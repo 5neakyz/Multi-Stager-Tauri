@@ -9,18 +9,25 @@
 //!   keys again when frames stop for [`DVR_REENTER`] with the power ON, always
 //!   `ESC` + a confirmed `Main Menu` first, never a bare key (single keys on
 //!   the DVR screen are live DVR commands).
-//! * Changes (ignoring the `Last Server Connection` counter) go to one CSV and
-//!   one `.log` per monitoring session in `<log folder>/dvr/`, and to the view.
+//! * Changes (ignoring the `Last Server Connection` counter) go to the view and
+//!   to `<log folder>/dvr-monitor.log`, one file shared by every port and
+//!   session (each line names its port; each session starts with a header).
+//!   It rotates like every log ([`logger::RotatingFile`]).
 //! * Each power-on (and the start of monitoring) opens a pass window of
-//!   [`DVR_PASS_WINDOW`]: it passes when one frame shows `Connected`, fault 0,
-//!   every detected camera `03`/`00` and no fewer cameras than the session's
-//!   first OK frame.
+//!   [`DVR_PASS_WINDOW`]. This is the **production** check
+//!   (`docs/plans/dvr-production-test.md`): it passes when one frame shows
+//!   `Connected`, a storage capacity (`1000GB`, `4000GB`) and no storage or
+//!   hardware fault ([`BLOCKING_FAULTS`]). Cameras are shown but not judged:
+//!   they are tested in service.
+//! * Each PASS is recorded in `<records folder>/dvr_records.csv`, one row per DVR
+//!   MAC (the DVR is the unit under test; the tracker is the bench's fixture).
+//! * The keys are locked while monitoring (single keys on the DVR screen are
+//!   live DVR commands). The operator can unlock them to commission or
+//!   decommission; while unlocked the monitor sends no keys of its own.
 //!
 //! The word "tracker" is never used here: in this app it means the staging record.
 
 use std::collections::{HashMap, VecDeque};
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -32,14 +39,29 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::device::{DeviceHandle, DeviceState};
 use crate::events;
-use crate::logger;
+use crate::logger::{self, RotatingFile};
 use crate::parsing::dvr::{self as parse, DvrSnapshot, FaultInfo};
 use crate::protocol::commands::{self, CommandId};
 use crate::protocol::timing::*;
 use crate::state::AppState;
 
-/// Sub-folder of the log folder for the session files.
-pub const DIR_NAME: &str = "dvr";
+/// The DVR monitor log, in the log folder.
+pub const LOG_FILE: &str = "dvr-monitor.log";
+/// Sub-folder of the log folder that held the per-session logs and the
+/// results CSV up to v1.6 (the CSV is moved to the records folder at start-up).
+pub const OLD_DIR_NAME: &str = "dvr";
+/// The results CSV (one row per passed DVR), in the records folder.
+pub const RESULTS_FILE: &str = "dvr_records.csv";
+/// Its name before 1.7 (renamed so it isn't mistaken for a log file).
+pub const OLD_RESULTS_FILE: &str = "dvr_log.csv";
+/// Archive the oldest result rows past this many, leaving `RESULTS_KEEP`.
+/// About 60,000 rows ≈ 10 MB (~170 bytes a row).
+const RESULTS_MAX: usize = 60_000;
+const RESULTS_KEEP: usize = 48_000;
+/// Fault codes that fail the production check: hardware (10 Ethernet short,
+/// 254 no external power) and storage (41 corrupt, 240 absent/faulty).
+/// Camera (20, 21, 40, 100, 200) and host (110–112) faults don't.
+pub const BLOCKING_FAULTS: [u32; 4] = [10, 41, 240, 254];
 /// Change lines kept per port for the view.
 const CHANGE_LIMIT: usize = 500;
 /// How often the monitoring loop looks at its port.
@@ -90,8 +112,10 @@ pub struct DvrView {
     pub last_at: Option<i64>,
     /// Unix ms of the first snapshot that passed the checks this power-on.
     pub first_ok_at: Option<i64>,
-    /// The session's CSV.
+    /// The log being written (`dvr-monitor.log`) while monitoring.
     pub file: Option<String>,
+    /// Typed keys reach the unit while monitoring (the operator unlocked them).
+    pub unlocked: bool,
     /// Bench power: `None` = not known (no power cycle seen).
     pub power: Option<bool>,
     pub cycle: Option<u32>,
@@ -158,7 +182,13 @@ fn camera_text(c: &parse::DvrCamera) -> String {
         "STATUS {} ERR {}{}",
         c.status.as_deref().unwrap_or("?"),
         c.err.as_deref().unwrap_or("?"),
-        if c.ok() { " (OK)" } else { " (fault)" }
+        if c.ok() {
+            " (OK)"
+        } else if c.pending() {
+            " (pending)"
+        } else {
+            " (fault)"
+        }
     )
 }
 
@@ -172,7 +202,8 @@ pub fn summary(s: &DvrSnapshot) -> String {
         return format!("No DVR connected · fault {fault}");
     }
     format!(
-        "Connected · {}/{} cameras OK · fault {fault} · F/W {}",
+        "Connected · storage {} · {}/{} cameras OK · fault {fault} · F/W {}",
+        opt(&s.storage),
         s.ok_count(),
         s.detected_count(),
         opt(&s.fw_version)
@@ -291,127 +322,221 @@ pub fn diff(old: &DvrSnapshot, new: &DvrSnapshot) -> Vec<String> {
     out
 }
 
-/// Why a snapshot doesn't pass the checks (`None` = it passes).
-pub fn fail_reason(s: &DvrSnapshot, baseline: Option<usize>) -> Option<String> {
+/// Why a snapshot doesn't pass the production check (`None` = it passes):
+/// `Connected`, a storage capacity, and no [`BLOCKING_FAULTS`]. Cameras are
+/// not judged.
+pub fn fail_reason(s: &DvrSnapshot) -> Option<String> {
     if !s.connected() {
         return Some("DVR not connected".into());
     }
-    match s.fault_code() {
-        Some(0) => {}
-        Some(code) => {
-            let info = parse::fault_info(code);
-            return Some(format!("fault {code} {}", info.meaning));
-        }
-        None => return Some("no fault code on the screen".into()),
-    }
-    if let Some(c) = s.cameras.iter().find(|c| c.detected && !c.ok()) {
-        return Some(format!(
-            "{} camera STATUS {} ERR {}",
-            c.pos,
-            c.status.as_deref().unwrap_or("?"),
-            c.err.as_deref().unwrap_or("?")
-        ));
-    }
-    if let Some(n) = baseline
-        && s.detected_count() < n
+    if let Some(code) = s.fault_code()
+        && BLOCKING_FAULTS.contains(&code)
     {
-        return Some(format!(
-            "only {} of {n} cameras detected",
-            s.detected_count()
-        ));
+        return Some(format!("fault {code} {}", parse::fault_info(code).meaning));
+    }
+    if s.storage_gb().is_none() {
+        return Some(format!("storage not reported ({})", s.storage.as_deref().unwrap_or("no Storage line")));
     }
     None
 }
 
-// ---- CSV -----------------------------------------------------------------------------------
+// ---- results CSV (one row per passed DVR) ---------------------------------------------
 
-fn csv_field(s: &str) -> String {
-    if s.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", s.replace('"', "\"\""))
-    } else {
-        s.to_string()
-    }
+pub const RESULTS_HEADER: [&str; 15] = [
+    "Date Time",
+    "DVR MAC",
+    "IMEI",
+    "DVR Type",
+    "DVR F/W",
+    "Storage",
+    "Analog Hub",
+    "Battery",
+    "Fault Code",
+    "Cameras OK",
+    "Supply V",
+    "Supply A",
+    "Time To Pass",
+    "Check",
+    "Port",
+];
+const COL_MAC: usize = 1;
+/// A new pass for a known MAC replaces its row only if one of these changed
+/// (IMEI, type, F/W, storage), so a soak doesn't rewrite it every cycle.
+const RESULT_KEY_COLS: [usize; 4] = [2, 3, 4, 5];
+
+/// What a PASS records besides the snapshot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PassInfo {
+    /// `monitoring start`, `cycle 4`.
+    pub label: String,
+    pub secs: u64,
 }
 
-pub fn csv_header() -> String {
-    let mut cols: Vec<String> = [
-        "time", "port", "imei", "event", "dvr_type", "dvr_mac", "dvr_fw", "status_code",
-        "status_flags", "battery_code", "battery_mv", "battery_state", "fault_code",
-        "fault_name", "fault_text", "analog_hub", "storage", "vehicle_id", "last_server_secs",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    for i in 1..=8 {
-        for f in ["pos", "uid", "status", "err", "model"] {
-            cols.push(format!("cam{i}_{f}"));
-        }
-    }
-    cols.join(",")
-}
-
-/// One CSV row: snapshot columns are blank for marker rows.
-pub fn csv_row(time: &str, port: &str, imei: Option<&str>, event: &str, s: Option<&DvrSnapshot>) -> String {
-    let mut v: Vec<String> = vec![time.into(), port.into(), imei.unwrap_or("").into(), event.into()];
+pub fn result_row(
+    date_time: &str,
+    port: &str,
+    imei: Option<&str>,
+    s: &DvrSnapshot,
+    pass: &PassInfo,
+    supply: Option<&crate::power::Reading>,
+) -> Vec<String> {
     let o = |x: &Option<String>| x.clone().unwrap_or_default();
-    match s {
-        None => v.extend(std::iter::repeat_n(String::new(), 15 + 8 * 5)),
-        Some(s) => {
-            v.push(
-                s.dvr_type
-                    .as_ref()
-                    .map(|(n, l)| format!("{n} ({l})"))
-                    .unwrap_or_default(),
-            );
-            v.push(o(&s.mac));
-            v.push(o(&s.fw_version));
-            v.push(s.status.as_ref().map(|x| format!("0x{}", x.code)).unwrap_or_default());
-            v.push(s.status.as_ref().map(|x| x.flags.join("; ")).unwrap_or_default());
-            v.push(s.battery.as_ref().map(|b| format!("0x{}", b.code)).unwrap_or_default());
-            v.push(
-                s.battery
-                    .as_ref()
-                    .and_then(|b| b.mv)
-                    .map(|m| m.to_string())
-                    .unwrap_or_default(),
-            );
-            v.push(s.battery.as_ref().and_then(|b| b.state.clone()).unwrap_or_default());
-            v.push(s.fault_code().map(|c| c.to_string()).unwrap_or_default());
-            v.push(s.fault_code().map(|c| parse::fault_info(c).name).unwrap_or_default());
-            v.push(s.fault.as_ref().and_then(|f| f.text.clone()).unwrap_or_default());
-            v.push(o(&s.analog_hub));
-            v.push(o(&s.storage));
-            v.push(o(&s.vehicle_id));
-            v.push(s.last_server_secs.map(|n| n.to_string()).unwrap_or_default());
-            for i in 0..8 {
-                match s.cameras.get(i) {
-                    Some(c) => {
-                        v.push(c.pos.clone());
-                        v.push(o(&c.uid));
-                        v.push(if c.detected { o(&c.status) } else { "not detected".into() });
-                        v.push(o(&c.err));
-                        v.push(o(&c.model));
-                    }
-                    None => v.extend(std::iter::repeat_n(String::new(), 5)),
-                }
-            }
+    vec![
+        date_time.to_string(),
+        o(&s.mac),
+        imei.unwrap_or("").to_string(),
+        s.dvr_type
+            .as_ref()
+            .map(|(n, l)| format!("{n} ({l})"))
+            .unwrap_or_default(),
+        o(&s.fw_version),
+        o(&s.storage),
+        o(&s.analog_hub),
+        s.battery
+            .as_ref()
+            .map(|b| {
+                let mv = b.mv.map(|m| format!("{m}mV")).unwrap_or_default();
+                format!("{mv} {}", b.state.as_deref().unwrap_or("")).trim().to_string()
+            })
+            .unwrap_or_default(),
+        s.fault_code().map(parse::describe_fault).unwrap_or_default(),
+        format!("{}/{}", s.ok_count(), s.detected_count()),
+        supply.map(|r| r.volts()).unwrap_or_default(),
+        supply.map(|r| r.amps()).unwrap_or_default(),
+        pass.secs.to_string(),
+        pass.label.clone(),
+        port.to_string(),
+    ]
+}
+
+/// Upsert by DVR MAC (rules above), collapsing duplicates to the latest.
+/// Returns true if the file needs rewriting.
+pub fn upsert_result(rows: &mut Vec<Vec<String>>, row: Vec<String>) -> bool {
+    let mac = row[COL_MAC].clone();
+    let matching: Vec<usize> = if mac.is_empty() {
+        Vec::new()
+    } else {
+        rows.iter()
+            .enumerate()
+            .filter(|(_, r)| r.get(COL_MAC) == Some(&mac))
+            .map(|(i, _)| i)
+            .collect()
+    };
+    let Some(&current) = matching.last() else {
+        rows.push(row);
+        return true;
+    };
+    let changed = RESULT_KEY_COLS
+        .iter()
+        .any(|&c| rows[current].get(c) != row.get(c));
+    let mut write = false;
+    if changed {
+        rows[current] = row;
+        write = true;
+    }
+    if matching.len() > 1 {
+        let drop = &matching[..matching.len() - 1];
+        let mut i = 0;
+        rows.retain(|_| {
+            let keep = !drop.contains(&i);
+            i += 1;
+            keep
+        });
+        write = true;
+    }
+    write
+}
+
+/// One row of `dvr_records.csv` for the Database view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DvrResultRow {
+    pub date_time: String,
+    pub dvr_mac: String,
+    pub imei: String,
+    pub dvr_type: String,
+    pub dvr_fw: String,
+    pub storage: String,
+    pub analog_hub: String,
+    pub battery: String,
+    pub fault_code: String,
+    pub cameras_ok: String,
+    pub supply_v: String,
+    pub supply_a: String,
+    pub time_to_pass: String,
+    pub check: String,
+    pub port: String,
+}
+
+impl DvrResultRow {
+    fn from_record(r: &[String]) -> Self {
+        let g = |i: usize| r.get(i).cloned().unwrap_or_default();
+        Self {
+            date_time: g(0),
+            dvr_mac: g(1),
+            imei: g(2),
+            dvr_type: g(3),
+            dvr_fw: g(4),
+            storage: g(5),
+            analog_hub: g(6),
+            battery: g(7),
+            fault_code: g(8),
+            cameras_ok: g(9),
+            supply_v: g(10),
+            supply_a: g(11),
+            time_to_pass: g(12),
+            check: g(13),
+            port: g(14),
         }
     }
-    v.iter().map(|f| csv_field(f)).collect::<Vec<_>>().join(",")
+}
+
+/// The results CSV for the Database view (`state://dvr-results`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DvrResults {
+    pub path: String,
+    pub rows: Vec<DvrResultRow>,
+}
+
+/// Read, upsert, archive if needed and rewrite `path`. Returns whether it changed.
+fn record_result(path: &Path, row: Vec<String>) -> Result<bool, String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let mut rows = if path.is_file() {
+        crate::tracker::read_records(path)?
+    } else {
+        Vec::new()
+    };
+    if !upsert_result(&mut rows, row) {
+        return Ok(false);
+    }
+    if rows.len() > RESULTS_MAX {
+        crate::tracker::archive_oldest_with(
+            path,
+            &RESULTS_HEADER,
+            &mut rows,
+            RESULTS_KEEP,
+            RESULTS_MAX,
+            "dvr",
+        )?;
+    }
+    crate::tracker::write_csv(path, &RESULTS_HEADER, &rows)?;
+    Ok(true)
 }
 
 // ---- per-port state (pure: returns records, no I/O) ------------------------------------
 
-/// Something to write: change lines for the view and the `.log`, optionally a
-/// CSV row (with or without snapshot columns) and a frame dump.
+/// Something to write: change lines for the view and the `.log`, optionally
+/// a frame dump, and for a PASS a row in the results CSV.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Record {
     pub kind: ChangeKind,
     pub lines: Vec<String>,
-    /// CSV `event` column; `None` = no CSV row.
-    pub csv_event: Option<String>,
-    pub csv_snapshot: bool,
     pub frame: Option<String>,
+    /// A PASS: record the current snapshot in `dvr_records.csv`.
+    pub pass: Option<PassInfo>,
 }
 
 impl Record {
@@ -419,18 +544,12 @@ impl Record {
         Self {
             kind,
             lines,
-            csv_event: None,
-            csv_snapshot: false,
             frame: None,
+            pass: None,
         }
     }
     fn line(kind: ChangeKind, line: String) -> Self {
         Self::lines(kind, vec![line])
-    }
-    fn csv(mut self, event: &str, snapshot: bool) -> Self {
-        self.csv_event = Some(event.to_string());
-        self.csv_snapshot = snapshot;
-        self
     }
 }
 
@@ -439,6 +558,7 @@ impl Record {
 struct Milestones {
     screen: Option<u64>,
     connected: Option<u64>,
+    storage: Option<u64>,
     cameras: Option<(u64, usize)>,
     fault0: Option<u64>,
 }
@@ -477,9 +597,10 @@ impl Window {
         let m = &self.milestones;
         let s = |v: Option<u64>| v.map(|n| format!("{n} s")).unwrap_or("—".into());
         let mut t = format!(
-            "screen {} · Connected {} · {} · fault 0 at {}",
+            "screen {} · Connected {} · storage {} · {} · fault 0 at {}",
             s(m.screen),
             s(m.connected),
+            s(m.storage),
             match m.cameras {
                 Some((secs, n)) => format!("{n}/{n} cameras {secs} s"),
                 None => "cameras —".into(),
@@ -523,11 +644,10 @@ pub struct Port {
     last_at_ms: Option<i64>,
     /// Last snapshot written to the files.
     recorded: Option<DvrSnapshot>,
-    csv: Option<PathBuf>,
     log: Option<PathBuf>,
     window: Option<Window>,
-    /// Detected cameras in the session's first OK snapshot.
-    baseline: Option<usize>,
+    /// Typed keys reach the unit; the monitor sends none of its own.
+    unlocked: bool,
     gap: Option<Gap>,
     gap_alarm: bool,
     /// Write the full frame with the next snapshot (first, after power-on).
@@ -539,7 +659,7 @@ pub struct Port {
 impl Port {
     fn fresh_session(&mut self, now: Instant, wall_ms: i64, power: Option<bool>) {
         self.recorded = None;
-        self.baseline = None;
+        self.unlocked = false;
         self.gap = None;
         self.gap_alarm = false;
         self.dump_next = true;
@@ -602,8 +722,7 @@ impl Port {
         self.dump_next = false;
         match &self.recorded {
             None => {
-                let mut r = Record::line(ChangeKind::Change, row("First snapshot", summary(snap)))
-                    .csv("first", true);
+                let mut r = Record::line(ChangeKind::Change, row("First snapshot", summary(snap)));
                 r.frame = frame;
                 out.push(r);
                 self.recorded = Some(snap.clone());
@@ -612,7 +731,7 @@ impl Port {
                 // Fast path: a redraw that only ticked the counter.
                 let lines = if old.same_as(snap) { Vec::new() } else { diff(old, snap) };
                 if !lines.is_empty() {
-                    let mut r = Record::lines(ChangeKind::Change, lines).csv("change", true);
+                    let mut r = Record::lines(ChangeKind::Change, lines);
                     r.frame = frame;
                     out.push(r);
                     self.recorded = Some(snap.clone());
@@ -634,6 +753,9 @@ impl Port {
             if snap.connected() {
                 m.connected.get_or_insert(secs);
             }
+            if snap.connected() && snap.storage_gb().is_some() {
+                m.storage.get_or_insert(secs);
+            }
             if snap.detected_count() > 0 && snap.all_detected_ok() {
                 m.cameras.get_or_insert((secs, snap.detected_count()));
             }
@@ -646,16 +768,16 @@ impl Port {
                 w.transient += 1;
             }
             w.last_fault = code;
-            if fail_reason(snap, self.baseline).is_none() {
-                self.baseline.get_or_insert(snap.detected_count());
+            if fail_reason(snap).is_none() {
                 let text = format!("after {secs} s");
                 w.verdict = Some((true, text.clone()));
                 w.first_ok_ms = Some(wall_ms);
                 let mut lines = vec![row(
                     "PASS",
                     format!(
-                        "{} · {}/{} cameras OK, fault 0 ({text})",
+                        "{} · storage {} · cameras {}/{} OK, not judged ({text})",
                         w.label,
+                        opt(&snap.storage),
                         snap.ok_count(),
                         snap.detected_count()
                     ),
@@ -663,7 +785,12 @@ impl Port {
                 if w.power_on {
                     lines.push(row("Boot timings", w.timings()));
                 }
-                out.push(Record::lines(ChangeKind::Pass, lines).csv(&format!("PASS {} {text}", w.label), false));
+                let mut r = Record::lines(ChangeKind::Pass, lines);
+                r.pass = Some(PassInfo {
+                    label: w.label.clone(),
+                    secs,
+                });
+                out.push(r);
             }
         }
 
@@ -681,7 +808,7 @@ impl Port {
             && now.duration_since(w.start) >= DVR_PASS_WINDOW
         {
             let reason = match &self.last {
-                Some(s) => fail_reason(s, self.baseline).unwrap_or_else(|| "checks never all passed in one frame".into()),
+                Some(s) => fail_reason(s).unwrap_or_else(|| "checks never all passed in one frame".into()),
                 None => "no DVR screen seen".into(),
             };
             out.push(self_fail(w, &reason));
@@ -751,16 +878,11 @@ impl Port {
             if on { "ON " } else { "OFF" },
             cycle.map(|n| format!("(cycle {n}) ")).unwrap_or_default()
         );
-        let event = format!(
-            "POWER {}{}",
-            if on { "ON" } else { "OFF" },
-            cycle.map(|n| format!(" (cycle {n})")).unwrap_or_default()
-        );
         let mut lines = vec![marker];
         if !on {
             lines.push("DVR shutdown and silence expected until power ON".into());
         }
-        out.push(Record::lines(ChangeKind::Power, lines).csv(&event, false));
+        out.push(Record::lines(ChangeKind::Power, lines));
         if on {
             self.window = Some(Window::new(label, now, wall_ms, true));
             self.dump_next = true;
@@ -791,7 +913,8 @@ impl Port {
             snapshot: self.last.clone(),
             last_at: self.last_at_ms,
             first_ok_at: self.window.as_ref().and_then(|w| w.first_ok_ms),
-            file: self.csv.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            file: self.log.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            unlocked: self.unlocked,
             power,
             cycle,
             check: self.window.as_ref().map(|w| CheckView {
@@ -815,7 +938,7 @@ fn self_fail(w: &mut Window, reason: &str) -> Record {
     if w.power_on {
         lines.push(row("Boot timings", w.timings()));
     }
-    Record::lines(ChangeKind::Fail, lines).csv(&format!("FAIL {} {reason}", w.label), false)
+    Record::lines(ChangeKind::Fail, lines)
 }
 
 // ---- the monitor (state in AppState) -----------------------------------------------------
@@ -834,22 +957,19 @@ struct Inner {
 pub struct DvrMonitor {
     inner: Mutex<Inner>,
     seq: AtomicU64,
-    /// One "cannot write" warning per session file.
+    /// `dvr-monitor.log`, shared by every port.
+    log: Mutex<RotatingFile>,
+    /// One "cannot write" warning per log path.
     write_warned: Mutex<Vec<PathBuf>>,
+    /// Serialises read-modify-write of the results CSV.
+    results: Mutex<()>,
 }
 
-/// `<log folder>/dvr`.
-pub fn folder(app: &AppHandle) -> PathBuf {
-    logger::path()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+/// `<log folder>/dvr-monitor.log`.
+pub fn log_path(app: &AppHandle) -> PathBuf {
+    logger::dir()
         .unwrap_or_else(|| app.state::<AppState>().data_dir.clone())
-        .join(DIR_NAME)
-}
-
-fn safe_name(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
-        .collect()
+        .join(LOG_FILE)
 }
 
 impl DvrMonitor {
@@ -889,6 +1009,26 @@ impl DvrMonitor {
             .is_some_and(|p| p.monitoring)
     }
 
+    /// Monitored with the keys locked: operator input must not reach it.
+    pub fn is_locked(&self, port: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .ports
+            .get(port)
+            .is_some_and(|p| p.monitoring && !p.unlocked)
+    }
+
+    /// Monitored with the keys unlocked.
+    pub fn is_unlocked(&self, port: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .ports
+            .get(port)
+            .is_some_and(|p| p.monitoring && p.unlocked)
+    }
+
     pub fn any_monitoring(&self) -> bool {
         self.inner.lock().unwrap().ports.values().any(|p| p.monitoring)
     }
@@ -905,6 +1045,10 @@ impl DvrMonitor {
         self.inner.lock().unwrap().ports.get(port).and_then(|p| p.last_at)
     }
 
+    fn imei(&self, port: &str) -> Option<String> {
+        self.inner.lock().unwrap().ports.get(port).and_then(|p| p.imei.clone())
+    }
+
     fn has_recorded(&self, port: &str) -> bool {
         self.inner
             .lock()
@@ -919,9 +1063,14 @@ impl DvrMonitor {
         let time = wall.format("%H:%M:%S").to_string();
         let stamp = wall.format("%Y-%m-%d %H:%M:%S").to_string();
         for r in records {
+            let mut lines = r.lines;
+            // A PASS: the snapshot that passed is `last` (set before apply).
+            if let (Some(pass), Some(snap)) = (&r.pass, p.last.clone()) {
+                lines.extend(self.save_result(app, &stamp, port, p, &snap, pass));
+            }
             if let Some(log) = &p.log {
                 let mut text = String::new();
-                for l in &r.lines {
+                for l in &lines {
                     text.push_str(&format!("{stamp}  {port}  {l}\n"));
                 }
                 if let Some(frame) = &r.frame {
@@ -932,12 +1081,7 @@ impl DvrMonitor {
                 }
                 self.append(log, &text);
             }
-            if let (Some(csv), Some(event)) = (&p.csv, &r.csv_event) {
-                // The snapshot being recorded is `recorded` (set before apply).
-                let snap = if r.csv_snapshot { p.recorded.as_ref() } else { None };
-                self.append(csv, &format!("{}\n", csv_row(&stamp, port, p.imei.as_deref(), event, snap)));
-            }
-            if r.lines.is_empty() {
+            if lines.is_empty() {
                 continue;
             }
             let change = DvrChange {
@@ -945,7 +1089,7 @@ impl DvrMonitor {
                 port: port.to_string(),
                 time: time.clone(),
                 kind: r.kind,
-                lines: r.lines,
+                lines,
             };
             if matches!(r.kind, ChangeKind::Pass | ChangeKind::Fail) {
                 logger::info(port, format!("DVR monitor: {}", change.lines.join(" · ")));
@@ -958,12 +1102,51 @@ impl DvrMonitor {
         }
     }
 
+    /// Record a PASS in the results CSV. Returns lines for the timeline
+    /// (the supply reading, where it was saved).
+    fn save_result(
+        &self,
+        app: &AppHandle,
+        stamp: &str,
+        port: &str,
+        p: &Port,
+        snap: &DvrSnapshot,
+        pass: &PassInfo,
+    ) -> Vec<String> {
+        let st = app.state::<AppState>();
+        let reading = st.power.view().reading.filter(|r| r.is_fresh());
+        let mut out = Vec::new();
+        if let Some(r) = &reading {
+            out.push(row("Supply", format!("{} V · {} A", r.volts(), r.amps())));
+        }
+        let path = Self::results_path(app);
+        let result = {
+            let _g = self.results.lock().unwrap();
+            record_result(
+                &path,
+                result_row(stamp, port, p.imei.as_deref(), snap, pass, reading.as_ref()),
+            )
+        };
+        match result {
+            Ok(true) => {
+                self.emit_results(app);
+                out.push(row("Saved", format!("{RESULTS_FILE} (DVR {})", opt(&snap.mac))))
+            }
+            Ok(false) => out.push(row("Saved", format!("{RESULTS_FILE}: already has this DVR, unchanged"))),
+            Err(e) => {
+                logger::warn("dvr", format!("Cannot write {}: {e}", path.display()));
+                out.push(row("Not saved", format!("cannot write {}: {e}", path.display())));
+            }
+        }
+        out
+    }
+
     fn append(&self, path: &Path, text: &str) {
-        let r = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .and_then(|mut f| f.write_all(text.as_bytes()));
+        let r = {
+            let mut log = self.log.lock().unwrap();
+            log.set_path(path.to_path_buf());
+            log.write(text)
+        };
         if let Err(e) = r {
             let mut warned = self.write_warned.lock().unwrap();
             if !warned.iter().any(|p| p == path) {
@@ -981,7 +1164,8 @@ impl DvrMonitor {
             let mut inner = self.inner.lock().unwrap();
             let mut p = inner.ports.remove(port).unwrap_or_default();
             let mut changed = false;
-            if p.monitoring {
+            // Until the session is open (IMEI read first) frames only update the view.
+            if p.monitoring && p.log.is_some() {
                 let records = p.on_snapshot(snap, screen, now, wall);
                 changed = !records.is_empty();
                 self.apply(app, port, &mut p, records, wall);
@@ -1010,7 +1194,7 @@ impl DvrMonitor {
             let mut inner = self.inner.lock().unwrap();
             let power = inner.power;
             let mut p = inner.ports.remove(port)?;
-            let records = if p.monitoring { p.tick(now, wall, power) } else { vec![] };
+            let records = if p.monitoring && p.log.is_some() { p.tick(now, wall, power) } else { vec![] };
             let changed = !records.is_empty();
             self.apply(app, port, &mut p, records, wall);
             let age = p.last_at.map(|t| now.duration_since(t));
@@ -1089,54 +1273,68 @@ impl DvrMonitor {
             }
             handles.push(h);
         }
-        let dir = folder(app);
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
+        let log = log_path(app);
         let version = app.package_info().version.to_string();
         for h in handles {
-            self.start_one(app, &h, once, &dir, &version);
+            self.start_one(app, &h, once, &log, &version);
         }
         self.emit(app);
         Ok(())
     }
 
-    fn start_one(&self, app: &AppHandle, h: &DeviceHandle, once: bool, dir: &Path, version: &str) {
+    fn start_one(&self, app: &AppHandle, h: &DeviceHandle, once: bool, log: &Path, version: &str) {
         let port = h.port.clone();
         let imei = h.shared.lock().unwrap().fields.imei.clone();
-        let now = Instant::now();
-        let wall = Local::now();
-        let base = format!(
-            "dvr_{}_{}",
-            safe_name(imei.as_deref().unwrap_or(&port)),
-            wall.format("%Y%m%d-%H%M%S")
-        );
-        let csv = dir.join(format!("{base}.csv"));
-        let log = dir.join(format!("{base}.log"));
-        self.append(&csv, &format!("{}\n", csv_header()));
-        self.append(
-            &log,
-            &format!(
-                "DVR monitor session{} — Multi-Stager {version}\nPort {port}, IMEI {}, started {}\nCSV: {}\n\n",
-                if once { " (capture once)" } else { "" },
-                imei.as_deref().unwrap_or("unknown"),
-                wall.format("%Y-%m-%d %H:%M:%S"),
-                csv.display()
-            ),
-        );
         let stop = Arc::new(AtomicBool::new(false));
         {
             let mut inner = self.inner.lock().unwrap();
-            let power = inner.power;
             let p = inner.ports.entry(port.clone()).or_default();
             p.monitoring = true;
             p.once = once;
             p.stop = Some(stop.clone());
             p.phase = Some(DvrPhase::Entering);
-            p.message = "Opening the DVR screen…".into();
+            p.message = "Starting…".into();
             p.error = false;
+            p.imei = imei;
+            p.unlocked = false;
+            // The session is opened by the loop, once the IMEI is known.
+            p.log = None;
+        }
+        let app2 = app.clone();
+        let log = log.to_path_buf();
+        let version = version.to_string();
+        std::thread::spawn(move || run_loop(app2, port, stop, once, log, version));
+    }
+
+    /// Start a session in the DVR log (a header line, then the changes) and
+    /// start recording. Called by the loop before it opens the DVR screen.
+    fn open_session(&self, app: &AppHandle, port: &str, imei: Option<String>, once: bool, log: &Path, version: &str) {
+        let now = Instant::now();
+        let wall = Local::now();
+        self.append(
+            log,
+            &format!(
+                "{}  {port}  ════ DVR monitor session{} — Multi-Stager {version}, IMEI {}, results: {}\n",
+                wall.format("%Y-%m-%d %H:%M:%S"),
+                if once { " (capture once)" } else { "" },
+                imei.as_deref().unwrap_or("unknown"),
+                Self::results_path(app).display()
+            ),
+        );
+        let log = log.to_path_buf();
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let power = inner.power;
+            let Some(mut p) = inner.ports.remove(port) else {
+                return;
+            };
+            // Stopped while the IMEI was being read.
+            if !p.monitoring {
+                inner.ports.insert(port.to_string(), p);
+                return;
+            }
             p.imei = imei.clone();
-            p.csv = Some(csv.clone());
-            p.log = Some(log);
+            p.log = Some(log.clone());
             p.fresh_session(now, wall.timestamp_millis(), power);
             let started = Record::line(
                 ChangeKind::Info,
@@ -1146,20 +1344,61 @@ impl DvrMonitor {
                     imei.as_deref().unwrap_or("unknown")
                 ),
             );
-            let mut taken = std::mem::take(p);
-            self.apply(app, &port, &mut taken, vec![started], wall);
-            *inner.ports.get_mut(&port).unwrap() = taken;
+            self.apply(app, port, &mut p, vec![started], wall);
+            inner.ports.insert(port.to_string(), p);
         }
         logger::info(
-            &port,
+            port,
             format!(
                 "DVR monitor {} → {}",
                 if once { "capture once" } else { "started" },
-                csv.display()
+                log.display()
             ),
         );
-        let app2 = app.clone();
-        std::thread::spawn(move || run_loop(app2, port, stop, once));
+        self.emit(app);
+    }
+
+    /// Lock or unlock operator keys on a monitored port.
+    pub fn set_unlocked(&self, app: &AppHandle, port: &str, unlocked: bool) -> Result<(), String> {
+        let wall = Local::now();
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let Some(mut p) = inner.ports.remove(port) else {
+                return Err(format!("{port} isn't being monitored."));
+            };
+            if !p.monitoring || p.unlocked == unlocked {
+                let monitoring = p.monitoring;
+                inner.ports.insert(port.to_string(), p);
+                return if monitoring { Ok(()) } else { Err(format!("{port} isn't being monitored.")) };
+            }
+            p.unlocked = unlocked;
+            let text = if unlocked {
+                "Keys unlocked by the operator: typed keys go to the DVR screen; the monitor won't re-open it"
+            } else {
+                "Keys locked again"
+            };
+            self.apply(app, port, &mut p, vec![Record::line(ChangeKind::Info, text.into())], wall);
+            inner.ports.insert(port.to_string(), p);
+        }
+        logger::info(
+            port,
+            format!("DVR monitor: keys {}", if unlocked { "unlocked" } else { "locked" }),
+        );
+        self.emit(app);
+        Ok(())
+    }
+
+    /// Keys the operator typed to an unlocked port (for the session log).
+    pub fn note_input(&self, app: &AppHandle, port: &str, keys: &str) {
+        let wall = Local::now();
+        let mut inner = self.inner.lock().unwrap();
+        let Some(mut p) = inner.ports.remove(port) else {
+            return;
+        };
+        if p.monitoring && p.unlocked {
+            self.apply(app, port, &mut p, vec![Record::line(ChangeKind::Info, format!("Keys typed: {keys}"))], wall);
+        }
+        inner.ports.insert(port.to_string(), p);
     }
 
     /// Stop monitoring (all ports when `None`). Units are sent `ESC`, so they
@@ -1181,6 +1420,7 @@ impl DvrMonitor {
                     s.store(true, Ordering::Relaxed);
                 }
                 p.monitoring = false;
+                p.unlocked = false;
                 p.phase = Some(DvrPhase::Idle);
                 p.message = format!("Stopped: {why}");
                 p.error = false;
@@ -1215,6 +1455,7 @@ impl DvrMonitor {
             if p.stop.as_ref().is_some_and(|s| Arc::ptr_eq(s, stop)) {
                 p.stop = None;
                 p.monitoring = false;
+                p.unlocked = false;
                 p.phase = Some(phase);
                 p.message = message.to_string();
                 p.error = error;
@@ -1229,6 +1470,72 @@ impl DvrMonitor {
             logger::info(port, format!("DVR monitor: {message}"));
         }
         self.emit(app);
+    }
+
+    /// `<records folder>/dvr_records.csv`.
+    pub fn results_path(app: &AppHandle) -> PathBuf {
+        app.state::<AppState>().records_dir().join(RESULTS_FILE)
+    }
+
+    /// The results CSV's rows (empty if it doesn't exist yet).
+    pub fn results(&self, app: &AppHandle) -> DvrResults {
+        let path = Self::results_path(app);
+        let rows = {
+            let _g = self.results.lock().unwrap();
+            if path.is_file() {
+                crate::tracker::read_records(&path).unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        };
+        DvrResults {
+            path: path.to_string_lossy().into_owned(),
+            rows: rows.iter().map(|r| DvrResultRow::from_record(r)).collect(),
+        }
+    }
+
+    pub fn emit_results(&self, app: &AppHandle) {
+        let _ = app.emit(events::DVR_RESULTS, self.results(app));
+    }
+
+    /// Create the results CSV (header only) if it doesn't exist, so it can be opened.
+    pub fn ensure_results_file(&self, app: &AppHandle) -> Result<PathBuf, String> {
+        let path = Self::results_path(app);
+        let _g = self.results.lock().unwrap();
+        if !path.is_file() {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            crate::tracker::write_csv(&path, &RESULTS_HEADER, &[])?;
+        }
+        Ok(path)
+    }
+
+    /// Delete every row (the header is kept).
+    pub fn clear_results(&self, app: &AppHandle) -> Result<(), String> {
+        let path = self.ensure_results_file(app)?;
+        {
+            let _g = self.results.lock().unwrap();
+            crate::tracker::write_csv(&path, &RESULTS_HEADER, &[])?;
+        }
+        logger::info("dvr", format!("DVR results cleared ({})", path.display()));
+        self.emit_results(app);
+        Ok(())
+    }
+
+    /// Copy the results CSV and its archives into `dir` (records backup),
+    /// holding the results lock only for the copy.
+    pub fn snapshot_results_to(&self, app: &AppHandle, dir: &Path) -> Result<(), String> {
+        let path = Self::results_path(app);
+        let _g = self.results.lock().unwrap();
+        crate::tracker::snapshot_csv(&path, dir)
+    }
+
+    /// Copy the results CSV to `dest`.
+    pub fn export_results(&self, app: &AppHandle, dest: &Path) -> Result<(), String> {
+        let path = self.ensure_results_file(app)?;
+        let _g = self.results.lock().unwrap();
+        std::fs::copy(&path, dest).map(|_| ()).map_err(|e| e.to_string())
     }
 
     /// Clear the view's change lines (files are kept).
@@ -1293,9 +1600,50 @@ fn wait(stop: &AtomicBool, d: Duration) -> bool {
     stop.load(Ordering::Relaxed)
 }
 
-fn run_loop(app: AppHandle, port: String, stop: Arc<AtomicBool>, once: bool) {
+/// The IMEI, reading it from the status screen (`ESC 4`) if it isn't known
+/// yet, so the session files and results rows carry it.
+fn read_imei(h: &DeviceHandle, stop: &AtomicBool) -> Option<String> {
+    let known = || h.shared.lock().unwrap().fields.imei.clone();
+    if let Some(i) = known() {
+        return Some(i);
+    }
+    if !h.is_alive(Some(stop)) {
+        return None;
+    }
+    let keys = commands::get(CommandId::StatusScreen).keys;
+    debug_assert_eq!(keys[0], ESC);
+    h.write(&keys[1..], KEY_GAP).ok()?;
+    let deadline = Instant::now() + DVR_IMEI_WAIT;
+    while Instant::now() < deadline {
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        if let Some(i) = known() {
+            return Some(i);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    None
+}
+
+fn run_loop(app: AppHandle, port: String, stop: Arc<AtomicBool>, once: bool, log: PathBuf, version: String) {
     let st = app.state::<AppState>();
     let dvr = &st.dvr;
+    // The IMEI first, for the session header.
+    let imei = match dvr.imei(&port) {
+        Some(i) => Some(i),
+        None => match st.devices.handle(&port) {
+            Some(h) if h.state() == DeviceState::Ready => {
+                dvr.set_phase(&app, &port, DvrPhase::Entering, "Reading the IMEI (status screen)…", false);
+                read_imei(&h, &stop)
+            }
+            _ => None,
+        },
+    };
+    if stop.load(Ordering::Relaxed) {
+        return;
+    }
+    dvr.open_session(&app, &port, imei, once, &log, &version);
     let mut entered = false;
     let mut failures = 0usize;
     let mut next_try = Instant::now();
@@ -1331,7 +1679,16 @@ fn run_loop(app: AppHandle, port: String, stop: Arc<AtomicBool>, once: bool) {
         let age = dvr.tick(&app, &port);
         let power_off = dvr.power_off();
         let stale = age.is_none_or(|a| a >= DVR_REENTER);
-        if (!entered || stale) && !power_off && Instant::now() >= next_try {
+        if dvr.is_unlocked(&port) {
+            // The operator is typing on the unit: never send keys of our own
+            // (an ESC would cancel a prompt they are answering).
+            let msg = if stale && entered {
+                "Keys unlocked: DVR screen not showing (lock to re-open it)"
+            } else {
+                "Keys unlocked: typed keys go to the DVR screen"
+            };
+            dvr.set_phase(&app, &port, DvrPhase::Watching, msg, false);
+        } else if (!entered || stale) && !power_off && Instant::now() >= next_try {
             let msg = if entered {
                 format!(
                     "No DVR screen for {} s: re-opening it…",
@@ -1389,9 +1746,16 @@ mod tests {
     const STANDARD: &str = include_str!("../tests/fixtures/dvr_standard.txt");
     const HEALTHY: &str = include_str!("../tests/fixtures/dvr_healthy.txt");
     const NO_DVR: &str = include_str!("../tests/fixtures/dvr_no_dvr.txt");
+    /// Real bench capture: connected, 1000GB, Front camera at STATUS 01.
+    const BENCH: &str = include_str!("../tests/fixtures/dvr_bench_1000gb.txt");
 
     fn snap(text: &str) -> DvrSnapshot {
         parse::parse(&text.replace('\n', "\n\n")).unwrap()
+    }
+
+    /// A synthetic fixture with its storage reported.
+    fn stored(text: &str, size: &str) -> String {
+        text.replace("Not reported by DVR", size)
     }
 
     #[test]
@@ -1411,43 +1775,81 @@ mod tests {
         // A lower code uncovered by a higher one clearing.
         let e = snap(&STANDARD.replace("200    (One or more cameras in fault)", "40     (Not recording)"));
         assert!(diff(&b, &e).iter().any(|l| l.contains("200 → 40, now showing 40")));
+        // Storage reported.
+        let f = snap(&stored(HEALTHY, "4000GB"));
+        assert_eq!(diff(&a, &f), vec!["Storage        Not reported by DVR → 4000GB".to_string()]);
     }
 
     #[test]
-    fn fail_reasons() {
-        assert_eq!(fail_reason(&snap(HEALTHY), None), None);
-        assert_eq!(fail_reason(&snap(NO_DVR), None).as_deref(), Some("DVR not connected"));
+    fn production_check_is_storage_not_cameras() {
+        assert_eq!(fail_reason(&snap(NO_DVR)).as_deref(), Some("DVR not connected"));
         assert_eq!(
-            fail_reason(&snap(STANDARD), None).as_deref(),
-            Some("fault 200 camera in fault")
+            fail_reason(&snap(HEALTHY)).as_deref(),
+            Some("storage not reported (Not reported by DVR)")
         );
-        let usb = snap(&HEALTHY.replace("0      (No fault)", "240    (USB storage)"));
-        assert_eq!(fail_reason(&usb, None).as_deref(), Some("fault 240 USB storage absent, not ready or faulty"));
-        let cam = snap(&HEALTHY.replace("020001FFFE556456      03       00", "020001FFFE556456      01       02"));
-        assert_eq!(fail_reason(&cam, None).as_deref(), Some("Right camera STATUS 01 ERR 02"));
-        assert_eq!(fail_reason(&snap(HEALTHY), Some(5)).as_deref(), Some("only 4 of 5 cameras detected"));
+        assert_eq!(fail_reason(&snap(&stored(HEALTHY, "1000GB"))), None);
+        // Camera faults (fault 200, STATUS 01) don't block.
+        assert_eq!(fail_reason(&snap(&stored(STANDARD, "4000GB"))), None);
+        // The real bench frame passes (Front camera still at STATUS 01).
+        let bench = snap(BENCH);
+        assert_eq!(bench.storage_gb(), Some(1000));
+        assert_eq!(bench.status.as_ref().unwrap().flags, vec!["Connected", "Cameras On", "Requests"]);
+        assert_eq!(fail_reason(&bench), None);
+        // Storage and hardware faults do.
+        let usb = snap(&stored(HEALTHY, "1000GB").replace("0      (No fault)", "240    (USB storage)"));
+        assert_eq!(fail_reason(&usb).as_deref(), Some("fault 240 USB storage absent, not ready or faulty"));
+        let corrupt = snap(&stored(HEALTHY, "1000GB").replace("0      (No fault)", "41     (Corrupt)"));
+        assert_eq!(fail_reason(&corrupt).as_deref(), Some("fault 41 all usable storage corrupt"));
     }
 
     #[test]
-    fn csv_has_fixed_columns() {
-        let cols = csv_header().split(',').count();
-        assert_eq!(cols, 19 + 40);
-        let s = snap(STANDARD);
-        let line = csv_row("2026-12-15 10:00:00", "SIM1", Some("350000000000001"), "first", Some(&s));
-        // Quoted fields contain commas; count via a tiny CSV split.
-        let mut n = 1;
-        let mut quoted = false;
-        for ch in line.chars() {
-            match ch {
-                '"' => quoted = !quoted,
-                ',' if !quoted => n += 1,
-                _ => {}
-            }
-        }
-        assert_eq!(n, cols);
-        assert!(line.contains("\"MT9D111,IPC-HI3516EV200\""));
-        let marker = csv_row("t", "SIM1", None, "POWER ON (cycle 2)", None);
-        assert_eq!(marker.split(',').count(), cols);
+    fn results_rows_and_upsert_by_mac() {
+        let s = snap(BENCH);
+        let pass = PassInfo { label: "monitoring start".into(), secs: 44 };
+        let reading = crate::power::Reading { millivolts: 14980, milliamps: 412, at: 0 };
+        let row = result_row("2026-12-16 07:42:04", "COM5", Some("865326063274081"), &s, &pass, Some(&reading));
+        assert_eq!(row.len(), RESULTS_HEADER.len());
+        assert_eq!(
+            row,
+            [
+                "2026-12-16 07:42:04", "BA27EBFFFEB592EF", "865326063274081", "1 (Standard)", "1.0.1_2.18-9",
+                "1000GB", "Not found", "4021mV Charging", "0 (no active fault)", "3/4", "14.98", "0.412", "44",
+                "monitoring start", "COM5",
+            ]
+        );
+
+        let mut rows = Vec::new();
+        assert!(upsert_result(&mut rows, row.clone()));
+        // Same DVR, nothing key changed (a soak's next cycle): untouched.
+        let mut again = row.clone();
+        again[0] = "later".into();
+        again[11] = "0.500".into();
+        assert!(!upsert_result(&mut rows, again));
+        assert_eq!(rows[0][0], "2026-12-16 07:42:04");
+        // Same DVR, new firmware: replaced.
+        let mut updated = row.clone();
+        updated[4] = "1.0.1_2.18-10".into();
+        assert!(upsert_result(&mut rows, updated));
+        assert_eq!((rows.len(), rows[0][4].as_str()), (1, "1.0.1_2.18-10"));
+        // Another DVR on the same tracker: a new row.
+        let mut other = row.clone();
+        other[1] = "BA27EBFFFE771BC6".into();
+        assert!(upsert_result(&mut rows, other));
+        assert_eq!(rows.len(), 2);
+    }
+
+    #[test]
+    fn results_file_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dvr").join(RESULTS_FILE);
+        let s = snap(BENCH);
+        let pass = PassInfo { label: "cycle 2".into(), secs: 30 };
+        let row = result_row("t", "COM5", None, &s, &pass, None);
+        assert!(record_result(&path, row.clone()).unwrap());
+        assert!(!record_result(&path, row).unwrap());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("Date Time,DVR MAC,IMEI,DVR Type,DVR F/W,Storage,"));
+        assert_eq!(text.matches("\r\n").count(), 2, "header + one row, CRLF");
     }
 
     #[test]
@@ -1459,18 +1861,22 @@ mod tests {
         p.fresh_session(t0, wall.timestamp_millis(), None);
 
         let r = p.on_snapshot(&snap(STANDARD), STANDARD, t0, wall);
-        assert_eq!(r[0].csv_event.as_deref(), Some("first"));
+        assert!(r[0].lines[0].starts_with("First snapshot"));
         assert!(r[0].frame.is_some(), "first frame dumped");
         // Counter tick: nothing recorded.
         let r = p.on_snapshot(&snap(&STANDARD.replace("88s", "89s")), STANDARD, t0 + Duration::from_secs(1), wall);
         assert!(r.is_empty());
-        // Cameras OK, fault 0: change + PASS.
-        let r = p.on_snapshot(&snap(HEALTHY), HEALTHY, t0 + Duration::from_secs(30), wall);
+        // Storage reported, cameras still faulty: change + PASS.
+        let ready = stored(STANDARD, "1000GB");
+        let r = p.on_snapshot(&snap(&ready), &ready, t0 + Duration::from_secs(30), wall);
         assert_eq!(r[0].kind, ChangeKind::Change);
         assert_eq!(r[1].kind, ChangeKind::Pass);
-        assert!(r[1].lines[0].contains("after 30 s"), "{:?}", r[1].lines);
-        assert_eq!(p.baseline, Some(4));
-        // Later faults are logged but keep the verdict.
+        assert_eq!(
+            r[1].lines[0],
+            "PASS           monitoring start · storage 1000GB · cameras 0/4 OK, not judged (after 30 s)"
+        );
+        assert_eq!(r[1].pass, Some(PassInfo { label: "monitoring start".into(), secs: 30 }));
+        // Later changes are logged but keep the verdict.
         let r = p.on_snapshot(&snap(STANDARD), STANDARD, t0 + Duration::from_secs(40), wall);
         assert_eq!(r.len(), 1);
         assert!(p.window.as_ref().unwrap().verdict.as_ref().unwrap().0);
@@ -1486,23 +1892,23 @@ mod tests {
         assert!(p.window.is_none(), "power OFF: no window until POWER ON");
 
         let r = p.power_phase(true, Some(3), t0, wall.timestamp_millis());
-        assert_eq!(r[0].csv_event.as_deref(), Some("POWER ON (cycle 3)"));
         assert_eq!(r[0].lines[0], "── POWER ON  (cycle 3) ──");
-        // Boot: no DVR, then transient 20, then healthy.
+        // Boot: no DVR, then connected without storage, then storage.
         p.on_snapshot(&snap(NO_DVR), NO_DVR, t0 + Duration::from_secs(18), wall);
         let waiting = snap(&STANDARD.replace("200    (One or more cameras in fault)", "20     (IP change)"));
         p.on_snapshot(&waiting, STANDARD, t0 + Duration::from_secs(24), wall);
-        let r = p.on_snapshot(&snap(HEALTHY), HEALTHY, t0 + Duration::from_secs(41), wall);
+        let ready = stored(HEALTHY, "4000GB");
+        let r = p.on_snapshot(&snap(&ready), &ready, t0 + Duration::from_secs(41), wall);
         let pass = r.iter().find(|r| r.kind == ChangeKind::Pass).unwrap();
         assert_eq!(
             pass.lines[1],
-            "Boot timings   screen 18 s · Connected 24 s · 4/4 cameras 41 s · fault 0 at 41 s · fault 20/21 seen 1×"
+            "Boot timings   screen 18 s · Connected 24 s · storage 41 s · 4/4 cameras 41 s · fault 0 at 41 s · fault 20/21 seen 1×"
         );
 
         // Next ON phase that never passes: fails at the window's end.
         p.power_phase(false, Some(3), t0 + Duration::from_secs(60), wall.timestamp_millis());
         p.power_phase(true, Some(4), t0 + Duration::from_secs(120), wall.timestamp_millis());
-        let bad = snap(&HEALTHY.replace("0      (No fault)", "240    (USB storage)"));
+        let bad = snap(&stored(HEALTHY, "1000GB").replace("0      (No fault)", "240    (USB storage)"));
         p.on_snapshot(&bad, HEALTHY, t0 + Duration::from_secs(150), wall);
         let r = p.tick(t0 + Duration::from_secs(120) + DVR_PASS_WINDOW, wall, Some(true));
         let fail = r.iter().find(|r| r.kind == ChangeKind::Fail).unwrap();
@@ -1522,13 +1928,24 @@ mod tests {
     }
 
     #[test]
+    fn new_session_starts_locked() {
+        let mut p = Port {
+            unlocked: true,
+            ..Port::default()
+        };
+        p.fresh_session(Instant::now(), 0, None);
+        assert!(!p.unlocked);
+    }
+
+    #[test]
     fn gaps_are_logged_and_alarm_only_with_power_on() {
         let mut p = Port::default();
         let t0 = Instant::now();
         let wall = Local::now();
         p.monitoring = true;
         p.fresh_session(t0, 0, None);
-        p.on_snapshot(&snap(HEALTHY), HEALTHY, t0, wall);
+        let ready = stored(HEALTHY, "1000GB");
+        p.on_snapshot(&snap(&ready), &ready, t0, wall);
         // Screen silent: a gap after DVR_REENTER.
         let r = p.tick(t0 + DVR_REENTER, wall, Some(false));
         assert_eq!(r[0].kind, ChangeKind::Gap);
@@ -1586,6 +2003,7 @@ mod actor_tests {
             behaviour: SimBehaviour::Normal,
             imei: "351234567801650".into(),
             dvr: SimDvr::Fitted,
+            dvr_storage: Default::default(),
         });
         let frames = Arc::new(Frames::default());
         let devices = DeviceManager::default();
@@ -1598,8 +2016,8 @@ mod actor_tests {
         devices.close_all();
         assert!((2..=4).contains(&got.len()), "{} frames", got.len());
         assert!(got.iter().all(|(_, s)| s.connected() && s.all_detected_ok()));
-        // The counter ticks, so consecutive frames differ only in it.
-        assert!(got[0].1.same_as(&got[1].1));
-        assert_ne!(got[0].1, got[1].1);
+        // An unchanged frame (no server counter on the bench) is still
+        // re-reported about once a second, so the screen counts as alive.
+        assert_eq!(got[0].1, got[1].1);
     }
 }

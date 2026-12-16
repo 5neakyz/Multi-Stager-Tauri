@@ -423,6 +423,7 @@ mod tests {
                 behaviour,
                 imei: format!("3512345600{id:04}0"),
                 dvr: sim::SimDvr::Fitted,
+                dvr_storage: Default::default(),
             });
             let port = format!("SIM{id}");
             let dir = tempfile::tempdir().unwrap();

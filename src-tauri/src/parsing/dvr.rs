@@ -78,6 +78,12 @@ impl DvrCamera {
     pub fn ok(&self) -> bool {
         self.detected && self.status.as_deref() == Some("03") && self.err.as_deref() == Some("00")
     }
+
+    /// Detected but its UID is still all zeros: the DVR hasn't identified it
+    /// yet (or the slot is empty but uncommissioned).
+    pub fn pending(&self) -> bool {
+        self.detected && self.uid.as_deref().is_none_or(|u| u.chars().all(|c| c == '0'))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -123,6 +129,15 @@ impl DvrSnapshot {
 
     pub fn fault_code(&self) -> Option<u32> {
         self.fault.as_ref().map(|f| f.code)
+    }
+
+    /// Storage capacity in GB (`1000GB` → 1000, `4TB` → 4000). `None` while
+    /// the screen says `Not reported by DVR` (or anything without a size).
+    pub fn storage_gb(&self) -> Option<u32> {
+        let c = STORAGE_SIZE.captures(self.storage.as_deref()?)?;
+        let n: u32 = c[1].parse().ok()?;
+        let gb = if c[2].eq_ignore_ascii_case("TB") { n.checked_mul(1000)? } else { n };
+        (gb > 0).then_some(gb)
     }
 
     /// Equal apart from the `Last Server Connection` counter.
@@ -217,6 +232,7 @@ static FAULT: LazyLock<Regex> = LazyLock::new(|| re(r"^Fault Code:?\s+(\d+)\s*(?
 static FW: LazyLock<Regex> = LazyLock::new(|| re(r"^F/W Version:?[ \t]*(.*)$"));
 static HUB: LazyLock<Regex> = LazyLock::new(|| re(r"^Analog hub:?[ \t]*(.*)$"));
 static STORAGE: LazyLock<Regex> = LazyLock::new(|| re(r"^Storage:?[ \t]*(.*)$"));
+static STORAGE_SIZE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\b(\d+)\s*(GB|TB)\b"));
 static VEHICLE: LazyLock<Regex> = LazyLock::new(|| re(r"^Vehicle ID:?[ \t]*(.*)$"));
 static LAST_SERVER: LazyLock<Regex> =
     LazyLock::new(|| re(r"^DVR Last Server Connection:?\s+(\d+)\s*s"));
@@ -298,7 +314,9 @@ pub fn parse(screen: &str) -> Option<DvrSnapshot> {
                         m.as_str()
                             .split(',')
                             .map(|f| f.trim().to_string())
-                            .filter(|f| !f.is_empty())
+                            // Real units print `Requests, <invisible>)`:
+                            // a flag needs at least one letter or digit.
+                            .filter(|f| f.chars().any(|c| c.is_alphanumeric()))
                             .collect()
                     })
                     .unwrap_or_default(),
@@ -475,6 +493,31 @@ mod tests {
         assert!(a.same_as(&b));
         let c = parse(&screen(&STANDARD.replace("200    (", "0      ("))).unwrap();
         assert!(!a.same_as(&c));
+    }
+
+    #[test]
+    fn storage_capacity() {
+        let s = parse(&screen(STANDARD)).unwrap();
+        assert_eq!(s.storage_gb(), None, "Not reported by DVR");
+        for (text, gb) in [("1000GB", Some(1000)), ("    4000GB", Some(4000)), ("2 TB", Some(2000)), ("0GB", None)] {
+            let t = screen(&STANDARD.replace("Not reported by DVR", text));
+            assert_eq!(parse(&t).unwrap().storage_gb(), gb, "{text}");
+        }
+    }
+
+    #[test]
+    fn blank_status_flag_is_dropped() {
+        let t = screen(&STANDARD.replace("Requests, )", "Requests, \u{8}\u{8})"));
+        assert_eq!(parse(&t).unwrap().status.unwrap().flags, vec!["Connected", "Cameras On", "Requests"]);
+    }
+
+    #[test]
+    fn zero_uid_camera_is_pending() {
+        let t = screen(&STANDARD.replace("020001FFFE556456", "0000000000000000"));
+        let s = parse(&t).unwrap();
+        assert!(s.cameras[1].pending());
+        assert!(!s.cameras[0].pending());
+        assert!(!s.cameras[5].pending(), "not detected");
     }
 
     #[test]

@@ -11,6 +11,172 @@ turns them into a dated release section. This file is also shown in the app
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-16
+
+### Added
+- **Back up records to a network folder** (Settings → Files → Backups). The
+  tracker and DVR results CSVs, with their archives, are copied to a network
+  share about a minute after launch and then every 4 hours, only when they
+  changed, or straight away with **Back up now**. Never when the app closes.
+  Each PC gets its own `bench-1`, `bench-2`, … folder holding three files:
+  the latest `tracker_records.csv` and `dvr_records.csv` (open them in Excel)
+  and `records-backup.zip` with the previous copy and the archive files.
+  Records are always saved on this PC first, and staging never waits for the
+  network: if the share is down, the backup retries after 5, 10, 20, then
+  every 30 minutes. If the records got smaller (e.g. after Database → Clear),
+  the zip on the share is kept so the larger copy survives. Settings shows
+  the bench folder (with **Change…**, to let a replacement PC take over an
+  old one's folder), **Test**, and the last backup, last error and next run.
+  The settings are stored in the records folder, so every Windows user on
+  the PC backs up to the same bench.
+- A **Backup** warning in the status bar when the last 3 backups failed or
+  there has been no successful backup for 24 hours; click it to open
+  Settings → Files. Help has a new **Backups** section.
+- Settings → Files warns when the records folder itself is on a network
+  drive, and suggests keeping it local and using Backups instead.
+- **Live voltage and current** in the Power Supply view: the supply's
+  measured output voltage and current draw are read about once a second
+  (Measured / Current), as long as the power supply is enabled and its port
+  is chosen. If the output is switched on the supply itself, the view and
+  the log follow.
+- The **DVR Monitor** shows the bench supply's live voltage and current next
+  to the bench power state, and the supply reading at each PASS is recorded.
+- **Storage** on the DVR Monitor cards: green once the DVR reports a size
+  (such as 1000GB or 4000GB), amber while it shows "Not reported by DVR".
+- **Unlock keys while monitoring**: a **Keys locked / Keys unlocked** button
+  on each monitored unit. Unlocked, keys typed in the terminal go to the DVR
+  Commissioning screen without stopping the monitor, so cameras or an analog
+  hub can be commissioned or decommissioned mid-test. Typed keys are written
+  to the DVR monitor log; the monitor sends no keys of its own while unlocked.
+  Unlocking asks first, and every session starts locked.
+- **"Keys locked" banner** on a unit's terminal when you type to it while
+  the DVR monitor has its keys locked, with **Unlock…** and **DVR Monitor**
+  buttons. Broadcast typing that skips locked units says which ones.
+- The **Tracker** view is now the **Database** view, with two tabs:
+  **Tracker** (the tracker CSV, as before) and **DVR** (`dvr_records.csv`, one
+  row per passed DVR). The DVR tab sorts, filters, exports, opens or clears
+  its file like the tracker, and updates as soon as a DVR passes. Settings →
+  General → Show Tracker is now **Show Database**.
+- The **Logs** view now has tabs: **App** (the log, as before), **Dev** (the
+  dev log, which no longer has its own activity bar item; shown while the
+  dev log is enabled), **DVR monitor** (`dvr-monitor.log`, shown while the
+  DVR monitor is enabled) and **Power** (`power-state.log`, shown while the
+  power supply is enabled). Logs stays in the activity bar while any of
+  these is on, even with Show Logs off.
+- **Every log's three files can be opened in the Logs view.** Each tab has
+  **Live** (the current file, kept up to date as it is written) and buttons
+  for the two older files, `.log.1` and `.log.2`, each with when it was last
+  written, so earlier launches can be read without leaving the app. App and
+  Dev show Live as before (the Dev tab shows the last recording's file until
+  you record this launch). A file has a source / port filter and a text
+  filter, and its lines are coloured (warnings, errors, PASS / FAIL, screen
+  changes…).
+- Log lines are shown in a **centred column**, easier to read on a wide
+  window.
+- Simulated units have a **DVR storage** option (1000GB, 4000GB, or not
+  reported) for trying the DVR production check.
+- The simulated supply (`SIMPSU`) now powers the simulated units: switching
+  its output OFF silences them, ON cold-boots them, so power cycles can be
+  tried with the simulator alone. A unit opened while it is OFF stays silent
+  until power ON.
+- **`dvr_records.csv`** in the records folder: one row per passed DVR (by its MAC)
+  with the date, IMEI, DVR type, F/W, storage, analog hub, battery, fault
+  code, cameras OK, supply voltage and current, time to pass and port.
+  Testing the same DVR again updates its row only if its F/W, storage, type
+  or IMEI changed.
+
+- **Five new tracker columns**, after the existing ones (so tools that read
+  the old columns keep working), also shown in Database → Tracker:
+  - **FW Version** and **BT Name**, read from the unit (the Firmware column
+    is still the file that was pushed);
+  - **Num Sats**, the satellite count when the row was written;
+  - **Stage Result**: *Staged* when staging finishes, *Passed* once all
+    checks are green, or *Failed* / *Cancelled*; *N/A* for a unit that
+    wasn't staged since the app started;
+  - **Time To Pass**: seconds from the start of staging (the first attempt,
+    for an auto stage retry) to all checks green.
+
+  A unit's row is now also updated the moment it passes. Rows written by
+  older versions show these columns empty until they are next updated.
+
+### Changed
+- **Record files renamed** so they aren't mistaken for log files:
+  `tracker_log.csv` is now **`tracker_records.csv`** and `dvr_log.csv` is now
+  **`dvr_records.csv`** (archives likewise, e.g. `tracker_records.1.csv`).
+  Existing files are renamed automatically the first time this version
+  starts. Anything else that reads the tracker CSV by name needs the new
+  name.
+- The **tracker CSV now holds up to 50,000 units** (about 10 MB) before the
+  oldest rows are archived, up from 5,000; 40,000 are kept after archiving.
+- The **DVR results CSV** (`dvr_records.csv`) likewise holds up to 60,000 DVRs
+  (about 10 MB) before archiving, up from 5,000; 48,000 are kept.
+- **Record archives rotate like the log files**: archived rows go to
+  `tracker_records.1.csv` (or `dvr_records.1.csv`). When it's full it becomes
+  `.2.csv` and the old `.2.csv` is deleted, so each record keeps just the
+  live file and two archives instead of a new archive file every time.
+  Archive files from earlier versions (`…_archive_<date>.csv`) are left
+  as they are.
+- The **Database** tables draw only the rows on screen, so the Tracker and
+  DVR tabs stay smooth with tens of thousands of rows. Sorting, filtering and
+  export still cover every row, and sorting is faster.
+- **Files** has its own tab in Settings, next to General, split into
+  **Settings**, **Records** and **Logs** sub-headings, plus **Backups**.
+- The **records folder** can now be moved, like the log folder: Settings →
+  Files → Records folder has **Change…** and **Use default**, and
+  the tracker CSV and DVR results (`dvr_records.csv`) are both written there.
+  This replaces the separate Tracker CSV location. If you had chosen a custom
+  tracker CSV, its folder becomes the records folder, and a file not named
+  `tracker_records.csv` is copied in under that name.
+- The DVR Monitor's pass check is now the **production test**: a power-on
+  passes when the DVR is connected and reports its storage size, with no
+  storage or hardware fault (10, 41, 240, 254). Cameras are still shown but
+  no longer decide the pass, since they are tested in service; a camera
+  still being identified (UID all zeros) shows amber instead of red.
+- Typing in a DVR-monitored unit's own terminal no longer stops the monitor
+  silently: while its keys are locked nothing is sent and the terminal says
+  so. Toolbar commands and Stop still stop the monitor.
+- The simulated DVR screen now matches the real bench units: it follows the
+  boot timeline from the bench logs (identified, then connected with
+  storage, battery from Fault/Standby to Charging, camera UIDs and models
+  read one by one), uses the real screen layout (`0 (Unknown)` before the DVR
+  answers, `Never` for the server connection) and the bench's cameras. With
+  the DVR fitted, all cameras end up OK.
+- The DVR Monitor reads the unit's IMEI from its status screen before
+  opening the DVR screen when it isn't known yet, so its log and results
+  carry the IMEI instead of the port name.
+
+- **Logs and records are now kept apart.** Logs (`.log`) stay in
+  `C:\ProgramData\Multi-Stager\logs`; record-keeping CSVs (the tracker CSV,
+  `dvr_records.csv` and their archives) are now in
+  `C:\ProgramData\Multi-Stager\records`. Existing records are moved there
+  automatically at the first launch, without overwriting anything. A tracker
+  CSV with its own path stays where it is. Settings → General has a
+  **Records folder** entry, and the log entry has an **Open folder** button.
+- **Every log is now kept the same way**: a new file at each launch and at
+  10 MB, with three files kept (`.log`, `.log.1`, `.log.2`), so no log grows
+  past about 30 MB. This changes:
+  - the app log: new file at 10 MB instead of 5 MB;
+  - the dev log: three files instead of four, and a new file only at the
+    first recording of a launch (later recordings in the same launch are
+    added to it, each with its own header);
+  - `power-state.log`: now rotated; it used to grow forever.
+- **The DVR Monitor writes one log**, `dvr-monitor.log` in the logs folder,
+  for every port and session, instead of one file per session in the `dvr`
+  folder (those files grew without limit). Every line names its port and
+  each session starts with a header line. Old session files in `logs\dvr`
+  are left as they are and can be deleted. The DVR Monitor's folder button
+  is now **Show log file**.
+
+### Removed
+- The DVR Monitor's per-session CSV (one row per change). The DVR monitor
+  log keeps every change; passes go to `dvr_records.csv`.
+
+### Fixed
+- Settings → Dev: the simulated device rows no longer spill past the edge
+  of the list; their fields wrap onto a second line when there isn't room.
+- A blank entry in the DVR status flags (shown as `Requests; ` or `+ ,`):
+  real units print two backspaces before the closing bracket.
+
 ## [1.6.0] - 2026-12-15
 
 ### Added

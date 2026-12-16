@@ -10,7 +10,8 @@
 //! * `device`     – per-port actor thread, screen buffer, terminal history, manager
 //! * `parsing`    – screen fields, firmware/personality expectations, verdicts
 //! * `staging`    – plan validation, per-device runner, run progress model
-//! * `tracker`    – tracker CSV with IMEI upsert rules
+//! * `tracker`    – tracker CSV (a record) with IMEI upsert rules
+//! * `backup`     – batched copy of the records to a network folder
 //! * `settings`   – persisted settings + step list
 //! * `logger`     – ring buffer + file + live log events
 //! * `devlog`     – opt-in diagnostic trace: TX, screen changes, parsing
@@ -22,6 +23,7 @@
 //! * `commands`   – IPC surface
 
 mod auto;
+mod backup;
 mod commands;
 mod connection;
 mod device;
@@ -46,22 +48,34 @@ use std::path::PathBuf;
 use settings::Settings;
 use state::AppState;
 
-/// Default log folder shared by all users: `C:\ProgramData\Multi-Stager\logs`.
-/// `None` off Windows (the log stays in the app data folder).
-fn shared_log_dir() -> Option<PathBuf> {
+/// A folder shared by all users: `C:\ProgramData\Multi-Stager\<name>`.
+/// `None` off Windows (the app data folder is used instead).
+fn shared_dir(name: &str) -> Option<PathBuf> {
     if !cfg!(windows) {
         return None;
     }
     let base = std::env::var_os("ProgramData")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
-    Some(base.join("Multi-Stager").join("logs"))
+    Some(base.join("Multi-Stager").join(name))
 }
 
-/// Create the log folder. When this user creates it, grant every user Modify
-/// on it: by default a file in ProgramData is read-only to everyone except the
-/// user who created it, which would stop other users writing or rotating the log.
-pub(crate) fn prepare_log_dir(dir: &std::path::Path) -> bool {
+/// Default folder of the `.log` files: `C:\ProgramData\Multi-Stager\logs`.
+fn shared_log_dir() -> Option<PathBuf> {
+    shared_dir("logs")
+}
+
+/// Folder of the record-keeping `.csv` files (tracker, DVR results):
+/// `C:\ProgramData\Multi-Stager\records`.
+fn shared_records_dir() -> Option<PathBuf> {
+    shared_dir("records")
+}
+
+/// Create a shared folder (logs or records). When this user creates it, grant
+/// every user Modify on it: by default a file in ProgramData is read-only to
+/// everyone except the user who created it, which would stop other users
+/// writing or rotating the files.
+pub(crate) fn prepare_shared_dir(dir: &std::path::Path) -> bool {
     let existed = dir.is_dir();
     if std::fs::create_dir_all(dir).is_err() {
         return false;
@@ -110,24 +124,47 @@ pub fn run() {
             // unless a custom folder is set in Settings. If it can't be used,
             // fall back to the per-user data folder rather than lose the log.
             let default_log_dir = shared_log_dir().unwrap_or_else(|| data_dir.clone());
-            let wanted =
-                Settings::load(&data_dir.join("settings.json")).log_folder(&default_log_dir);
+            let saved = Settings::load(&data_dir.join("settings.json"));
+            let wanted = saved.log_folder(&default_log_dir);
             let mut log_dir = wanted.clone();
-            if !(prepare_log_dir(&wanted)
+            if !(prepare_shared_dir(&wanted)
                 && logger::init(app.handle().clone(), &wanted.join(logger::FILE_NAME)))
             {
                 log_dir = data_dir.clone();
                 logger::init(app.handle().clone(), &log_dir.join(logger::FILE_NAME));
             }
+            // Records (tracker and DVR results CSVs) sit apart from the logs,
+            // also shared unless a custom folder is set; the data folder if
+            // ProgramData can't be used.
+            let default_records_dir = shared_records_dir()
+                .filter(|d| prepare_shared_dir(d))
+                .unwrap_or_else(|| data_dir.clone());
+            let wanted_records = saved.records_folder(&default_records_dir);
+            let records_dir = if std::fs::create_dir_all(&wanted_records).is_ok() {
+                wanted_records.clone()
+            } else {
+                default_records_dir.clone()
+            };
             logger::info(
                 "app",
                 format!(
-                    "Multi-Stager {} starting; data folder {}; log folder {}",
+                    "Multi-Stager {} starting; data folder {}; log folder {}; records folder {}",
                     app.package_info().version,
                     data_dir.display(),
-                    log_dir.display()
+                    log_dir.display(),
+                    records_dir.display()
                 ),
             );
+            if records_dir != wanted_records {
+                logger::warn(
+                    "app",
+                    format!(
+                        "Records folder {} can't be used; writing records to {} instead",
+                        wanted_records.display(),
+                        records_dir.display()
+                    ),
+                );
+            }
             if log_dir != wanted {
                 logger::warn(
                     "app",
@@ -138,9 +175,19 @@ pub fn run() {
                 );
             }
             devlog::init(app.handle().clone());
-            let st = AppState::new(app.handle().clone(), data_dir, default_log_dir);
+            let st = AppState::new(
+                app.handle().clone(),
+                data_dir,
+                default_log_dir,
+                default_records_dir,
+                records_dir,
+            );
             app.manage(st);
             let st = app.state::<AppState>();
+            // Bench supply readings (idle unless Settings → Dev → Power supply is on).
+            power::start_meter(app.handle().clone());
+            // Records backup: at launch (after a minute), then every 4 hours.
+            backup::start_scheduler(app.handle().clone());
             // Initial port list (non-fatal if enumeration fails).
             if let Err(e) = commands::refresh_ports(st) {
                 logger::warn("app", e);
@@ -176,8 +223,8 @@ pub fn run() {
             commands::sim_insert_unit,
             commands::clear_tracker,
             commands::export_tracker,
-            commands::choose_tracker_location,
-            commands::reset_tracker_location,
+            commands::choose_records_folder,
+            commands::reset_records_folder,
             commands::choose_log_folder,
             commands::reset_log_folder,
             commands::open_path,
@@ -195,8 +242,21 @@ pub fn run() {
             commands::dvr_start,
             commands::dvr_stop,
             commands::dvr_capture_once,
+            commands::dvr_set_unlocked,
+            commands::get_dvr_results,
+            commands::list_log_files,
+            commands::read_log_file,
+            commands::open_log_file,
+            commands::clear_dvr_results,
+            commands::export_dvr_results,
             commands::get_dvr,
             commands::clear_dvr,
+            commands::set_backup_enabled,
+            commands::choose_backup_folder,
+            commands::clear_backup_folder,
+            commands::set_backup_bench,
+            commands::test_backup_folder,
+            commands::backup_now,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

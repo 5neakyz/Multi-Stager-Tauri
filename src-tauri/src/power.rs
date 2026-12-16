@@ -8,21 +8,27 @@
 //! * A power cycle: output ON for N minutes, OFF for M minutes, repeated until
 //!   stopped. Stopping, failing or closing the app always ends with the
 //!   output OFF.
+//! * A meter ([`start_meter`]) reads the output state, volts (`VOUT1?`) and
+//!   amps (`IOUT1?`) about once a second while the feature is on and a port
+//!   is chosen, so the current draw shows live (also on the DVR Monitor).
 //!
 //! Like the Python tool, every operation opens the port, talks, and closes it
-//! again (9600 8N1), so the port is free between operations. Output changes
-//! go to the normal log and to `power-state.log` next to it.
+//! again (9600 8N1), so the port is free between operations. A real port is
+//! opened by one operation at a time ([`SERIAL_LOCK`]): Windows refuses a
+//! second open, so a meter read must never collide with Set voltage or a
+//! cycle switching. Output changes go to the normal log and to
+//! `power-state.log` next to it (rotated like every log file:
+//! [`logger::RotatingFile`]).
 //!
 //! `SIMPSU` is a built-in simulated supply (shown while the simulator is on),
 //! so the view can be tried without hardware.
 //!
 //! Rust owns the state; the UI follows `state://power` ([`PowerView`]).
 
-use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -50,6 +56,16 @@ const READ_BUFFER: usize = 64;
 const SETTLE: Duration = Duration::from_millis(100);
 /// Output state bit in the first `STATUS?` byte.
 const STATUS_OUTPUT_BIT: u8 = 0x40;
+/// Meter: time between readings, and after a failed one.
+const METER_INTERVAL: Duration = Duration::from_secs(1);
+const METER_RETRY: Duration = Duration::from_secs(5);
+/// Gap between the meter's queries (the Tenma drops back-to-back commands).
+const QUERY_GAP: Duration = Duration::from_millis(50);
+/// A reading older than this isn't attached to DVR results.
+pub const READING_FRESH: Duration = Duration::from_secs(5);
+
+/// Held while a real serial port to the supply is open.
+static SERIAL_LOCK: Mutex<()> = Mutex::new(());
 
 // ---- persisted form values -----------------------------------------------------------
 
@@ -109,6 +125,27 @@ pub fn format_voltage(cv: u32) -> String {
     format!("{}.{:02}", cv / 100, cv % 100)
 }
 
+/// A decimal reply (`"0.412"`, `"14.98"`, possibly with trailing junk) →
+/// thousandths (412, 14980).
+fn parse_reply_milli(reply: &[u8]) -> Result<u32, String> {
+    let text = String::from_utf8_lossy(reply);
+    let t: String = text
+        .trim()
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let (whole, frac) = t.split_once('.').unwrap_or((&t, ""));
+    if whole.is_empty() && frac.is_empty() {
+        return Err(format!("The power supply sent an unreadable value: {:?}", text.trim()));
+    }
+    let whole: u32 = if whole.is_empty() { 0 } else { whole.parse().map_err(|_| "unreadable value".to_string())? };
+    let frac: u32 = format!("{:0<3}", &frac[..frac.len().min(3)]).parse().unwrap_or(0);
+    whole
+        .checked_mul(1000)
+        .and_then(|w| w.checked_add(frac))
+        .ok_or_else(|| "unreadable value".to_string())
+}
+
 /// A `VSET1?` reply (`"05.00"`, possibly with trailing junk/whitespace) → centivolts.
 fn parse_reply_voltage(reply: &[u8]) -> Result<u32, String> {
     let text = String::from_utf8_lossy(reply);
@@ -153,10 +190,14 @@ pub trait Link {
 struct SerialLink {
     port: Box<dyn serialport::SerialPort>,
     name: String,
+    /// Dropped after `port` (fields drop in order), so the port is closed
+    /// before the next operation may open it.
+    _guard: MutexGuard<'static, ()>,
 }
 
 impl SerialLink {
     fn open(name: &str) -> Result<Self, String> {
+        let guard = SERIAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let port = serialport::new(name, BAUD_RATE)
             .data_bits(serialport::DataBits::Eight)
             .parity(serialport::Parity::None)
@@ -180,6 +221,7 @@ impl SerialLink {
         Ok(Self {
             port,
             name: name.to_string(),
+            _guard: guard,
         })
     }
 }
@@ -246,10 +288,12 @@ impl Link for SimLink {
             if let Ok(cv) = parse_voltage(v) {
                 s.centivolts = cv;
             }
-        } else if cmd == "OUT1" {
-            s.output = true;
-        } else if cmd == "OUT0" {
-            s.output = false;
+        } else if cmd == "OUT1" || cmd == "OUT0" {
+            s.output = cmd == "OUT1";
+            // The simulated units are on this supply: they power down / boot.
+            // (Not in unit tests: they run in parallel on shared sim state.)
+            #[cfg(not(test))]
+            crate::serial::sim::set_bench_power(s.output);
         }
         Ok(())
     }
@@ -260,6 +304,16 @@ impl Link for SimLink {
             b"VSET1?" => Ok(format!("{:05.2}", s.centivolts as f64 / 100.0).into_bytes()),
             // Bit 0 = CH1 in CV mode, bit 6 = output on.
             b"STATUS?" => Ok(vec![0x01 | if s.output { STATUS_OUTPUT_BIT } else { 0 }]),
+            b"VOUT1?" => {
+                let cv = if s.output { s.centivolts } else { 0 };
+                Ok(format!("{:05.2}", cv as f64 / 100.0).into_bytes())
+            }
+            // About 0.35 A while ON, with a little jitter like a real unit.
+            b"IOUT1?" => {
+                let jitter = (chrono::Local::now().timestamp_subsec_millis() / 50) % 20;
+                let ma = if s.output { 340 + jitter } else { 0 };
+                Ok(format!("{}.{:03}", ma / 1000, ma % 1000).into_bytes())
+            }
             _ => Err(format!(
                 "The simulated supply did not reply to {}",
                 String::from_utf8_lossy(command)
@@ -295,6 +349,16 @@ pub fn set_voltage(link: &mut dyn Link, cv: u32) -> Result<u32, String> {
 
 pub fn read_setpoint(link: &mut dyn Link) -> Result<u32, String> {
     parse_reply_voltage(&link.query(b"VSET1?")?)
+}
+
+/// Output state, measured volts and amps (thousandths) in one go.
+pub fn read_meter(link: &mut dyn Link) -> Result<(bool, u32, u32), String> {
+    let on = read_output(link)?;
+    std::thread::sleep(QUERY_GAP);
+    let mv = parse_reply_milli(&link.query(b"VOUT1?")?)?;
+    std::thread::sleep(QUERY_GAP);
+    let ma = parse_reply_milli(&link.query(b"IOUT1?")?)?;
+    Ok((on, mv, ma))
 }
 
 /// True when the output is on.
@@ -365,6 +429,30 @@ pub struct CycleView {
     pub completed: u32,
 }
 
+/// What the supply measured (meter).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reading {
+    pub millivolts: u32,
+    pub milliamps: u32,
+    /// Unix ms.
+    pub at: i64,
+}
+
+impl Reading {
+    /// `14.98 V`.
+    pub fn volts(&self) -> String {
+        format!("{}.{:02}", self.millivolts / 1000, (self.millivolts % 1000) / 10)
+    }
+    /// `0.412 A`.
+    pub fn amps(&self) -> String {
+        format!("{}.{:03}", self.milliamps / 1000, self.milliamps % 1000)
+    }
+    pub fn is_fresh(&self) -> bool {
+        chrono::Local::now().timestamp_millis() - self.at <= READING_FRESH.as_millis() as i64
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PowerView {
@@ -379,6 +467,10 @@ pub struct PowerView {
     pub message: String,
     pub error: bool,
     pub cycle: Option<CycleView>,
+    /// Latest meter reading; `None` when the meter isn't reading.
+    pub reading: Option<Reading>,
+    /// Why the last meter reading failed.
+    pub reading_error: Option<String>,
 }
 
 impl Default for PowerView {
@@ -391,6 +483,8 @@ impl Default for PowerView {
             message: "Ready".into(),
             error: false,
             cycle: None,
+            reading: None,
+            reading_error: None,
         }
     }
 }
@@ -430,6 +524,9 @@ pub struct PowerSupply {
     view: Mutex<PowerView>,
     /// Claimed by whichever operation or cycle is using the supply.
     in_use: AtomicBool,
+    /// Bumped on every claim, so the meter can tell an operation ran meanwhile.
+    claims: AtomicU64,
+    meter_stop: AtomicBool,
     stop: Mutex<Option<Arc<StopFlag>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
@@ -451,7 +548,9 @@ impl PowerSupply {
     fn claim(&self) -> Result<(), String> {
         self.in_use
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map(|_| ())
+            .map(|_| {
+                self.claims.fetch_add(1, Ordering::AcqRel);
+            })
             .map_err(|_| {
                 if self.view.lock().unwrap().cycle.is_some() {
                     "A power cycle is running. Stop it first.".to_string()
@@ -480,6 +579,7 @@ impl PowerSupply {
 
     /// App exit: stop a cycle and give it a few seconds to switch the output off.
     pub fn shutdown(&self, app: &AppHandle) {
+        self.meter_stop.store(true, Ordering::Relaxed);
         if !self.stop_cycle(app) {
             return;
         }
@@ -621,24 +721,102 @@ fn output_message(on: bool) -> String {
     }
 }
 
+/// `power-state.log`, opened at the first output change of the launch.
+static STATE_LOG: Mutex<Option<logger::RotatingFile>> = Mutex::new(None);
+
 /// Normal log + `power-state.log` next to it (the Python tool's state log).
 fn log_output_change(app: &AppHandle, port: &str, on: bool) {
     logger::info("power", format!("{port}: output changed to {}", on_off(on)));
-    let dir: PathBuf = logger::path()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| app.state::<AppState>().data_dir.clone());
+    let dir: PathBuf = logger::dir().unwrap_or_else(|| app.state::<AppState>().data_dir.clone());
     let line = format!(
         "{} [{port}] Power output changed to {}\n",
         chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"),
         on_off(on)
     );
-    if let Ok(mut f) = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join(STATE_LOG_FILE))
-    {
-        let _ = f.write_all(line.as_bytes());
-    }
+    let mut log = STATE_LOG.lock().unwrap();
+    // The log folder may have moved since the last write.
+    let file = log.get_or_insert_with(Default::default);
+    file.set_path(dir.join(STATE_LOG_FILE));
+    let _ = file.write(&line);
+}
+
+// ---- meter --------------------------------------------------------------------------------
+
+/// Read the supply about once a second while Settings → Dev → Power supply is
+/// on and a port is chosen. Runs for the life of the app.
+pub fn start_meter(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut warned: Option<String> = None;
+        let mut delay = METER_INTERVAL;
+        loop {
+            std::thread::sleep(delay);
+            delay = METER_INTERVAL;
+            let st = app.state::<AppState>();
+            if st.power.meter_stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let (enabled, port) = {
+                let s = st.settings.lock().unwrap();
+                (s.power_supply, s.power.port.clone())
+            };
+            let port = match (enabled, port) {
+                (true, Some(p)) => check_port(&app, &p).ok(),
+                _ => None,
+            };
+            let Some(port) = port else {
+                if st.power.view.lock().unwrap().reading.is_some() {
+                    st.power.update(&app, |v| v.reading = None);
+                }
+                warned = None;
+                continue;
+            };
+            let idle = |p: &PowerSupply| !p.in_use.load(Ordering::Acquire);
+            let claims = st.power.claims.load(Ordering::Acquire);
+            let idle_before = idle(&st.power);
+            match open(&port).and_then(|mut link| read_meter(link.as_mut())) {
+                Ok((on, mv, ma)) => {
+                    warned = None;
+                    // Only trust the output bit if no operation or cycle ran
+                    // meanwhile (they report their own changes).
+                    let quiet = idle_before
+                        && idle(&st.power)
+                        && st.power.claims.load(Ordering::Acquire) == claims;
+                    let mut switched = false;
+                    st.power.update(&app, |v| {
+                        v.reading = Some(Reading {
+                            millivolts: mv,
+                            milliamps: ma,
+                            at: chrono::Local::now().timestamp_millis(),
+                        });
+                        v.reading_error = None;
+                        if quiet && v.cycle.is_none() && v.output != Some(on) {
+                            switched = v.output.is_some();
+                            v.output = Some(on);
+                            if switched {
+                                v.message = format!("{} (switched at the supply)", output_message(on));
+                                v.error = false;
+                            }
+                        }
+                    });
+                    if switched {
+                        log_output_change(&app, &port, on);
+                        st.dvr.power_phase(&app, on, None);
+                    }
+                }
+                Err(e) => {
+                    if warned.as_ref() != Some(&e) {
+                        logger::warn("power", format!("Meter: {e}"));
+                        warned = Some(e.clone());
+                    }
+                    st.power.update(&app, |v| {
+                        v.reading = None;
+                        v.reading_error = Some(e);
+                    });
+                    delay = METER_RETRY;
+                }
+            }
+        }
+    });
 }
 
 // ---- power cycle -------------------------------------------------------------------------
@@ -823,6 +1001,17 @@ mod tests {
     }
 
     #[test]
+    fn meter_reply_parsing() {
+        assert_eq!(parse_reply_milli(b"0.412"), Ok(412));
+        assert_eq!(parse_reply_milli(b"14.98\r\n"), Ok(14980));
+        assert_eq!(parse_reply_milli(b"00.000"), Ok(0));
+        assert_eq!(parse_reply_milli(b".5"), Ok(500));
+        assert!(parse_reply_milli(b"\xff").is_err());
+        let r = Reading { millivolts: 14980, milliamps: 412, at: 0 };
+        assert_eq!((r.volts(), r.amps()), ("14.98".to_string(), "0.412".to_string()));
+    }
+
+    #[test]
     fn reply_parsing() {
         assert_eq!(parse_reply_voltage(b"05.00"), Ok(500));
         assert_eq!(parse_reply_voltage(b"12.34\r\n"), Ok(1234));
@@ -846,6 +1035,13 @@ mod tests {
 
         set_output(link.as_mut(), false).unwrap();
         assert!(!read_output(link.as_mut()).unwrap());
+        assert_eq!(read_meter(link.as_mut()).unwrap(), (false, 0, 0));
+        set_output(link.as_mut(), true).unwrap();
+        let (on, mv, ma) = read_meter(link.as_mut()).unwrap();
+        assert!(on);
+        assert_eq!(mv, 12500);
+        assert!((340..360).contains(&ma), "{ma} mA");
+        set_output(link.as_mut(), false).unwrap();
         assert!(toggle_output(link.as_mut()).unwrap());
         assert!(read_output(link.as_mut()).unwrap());
         // Already on: no change.

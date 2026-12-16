@@ -47,6 +47,87 @@ pub enum DeviceState {
     Error,
 }
 
+/// How staging ended for a unit (tracker Stage Result column).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StageResult {
+    /// Staged OK; its checks have not all been green (yet).
+    Staged,
+    /// Staged OK and all checks green.
+    Passed,
+    Failed,
+    Cancelled,
+}
+
+impl StageResult {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Staged => "Staged",
+            Self::Passed => "Passed",
+            Self::Failed => "Failed",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+}
+
+/// What staging did to the unit behind a port, for its tracker row.
+#[derive(Debug, Clone)]
+pub struct StageRecord {
+    /// The staged unit. `None` until known: then the first tracker row
+    /// written after staging (the after-run screen) claims it.
+    pub imei: Option<String>,
+    /// Start of staging (of the first attempt, for an auto stage retry).
+    pub started: Instant,
+    /// `None` while staging.
+    pub result: Option<StageResult>,
+    /// Start of staging → all checks green.
+    pub time_to_pass: Option<Duration>,
+}
+
+impl StageRecord {
+    pub fn start(imei: Option<String>, now: Instant) -> Self {
+        Self {
+            imei,
+            started: now,
+            result: None,
+            time_to_pass: None,
+        }
+    }
+
+    pub fn finish(&mut self, ok: bool, cancelled: bool) {
+        self.result = Some(if ok {
+            StageResult::Staged
+        } else if cancelled {
+            StageResult::Cancelled
+        } else {
+            StageResult::Failed
+        });
+        self.time_to_pass = None;
+    }
+
+    /// All checks green: Passed, timed from the start of staging.
+    pub fn pass(&mut self, now: Instant) {
+        if self.result == Some(StageResult::Staged) {
+            self.result = Some(StageResult::Passed);
+            self.time_to_pass = Some(now.duration_since(self.started));
+        }
+    }
+
+    /// Stage Result / Time To Pass for a tracker row of `imei`. `None` while
+    /// staging or when the record belongs to another unit.
+    pub fn info_for(&mut self, imei: &str) -> Option<crate::tracker::StageInfo> {
+        let result = self.result?;
+        match self.imei.as_deref() {
+            Some(i) if i != imei => return None,
+            Some(_) => {}
+            None => self.imei = Some(imei.to_string()),
+        }
+        Some(crate::tracker::StageInfo {
+            result: result.as_str().to_string(),
+            time_to_pass_secs: self.time_to_pass.map(|d| d.as_secs()),
+        })
+    }
+}
+
 /// Everything known about one device. Shared between its actor (writer of
 /// screen/history/fields) and the rest of the app.
 #[derive(Debug)]
@@ -62,6 +143,8 @@ pub struct DeviceShared {
     /// File names pushed to *this* device in its last successful run (S-5).
     pub pushed_firmware: Option<String>,
     pub pushed_personality: Option<String>,
+    /// Staging of the unit behind the port (tracker Stage Result / Time To Pass).
+    pub stage: Option<StageRecord>,
     /// When the port last produced any output (auto stage swap detection).
     pub last_rx: Instant,
     /// When the port last produced a debug line (`dd/mm/yy,hh:mm:ss …`).
@@ -83,6 +166,7 @@ impl DeviceShared {
             fields: ScreenFields::default(),
             pushed_firmware: None,
             pushed_personality: None,
+            stage: None,
             last_rx: Instant::now(),
             last_debug_rx: None,
             last_ready_rx: None,
@@ -106,6 +190,7 @@ impl DeviceShared {
         self.fields = ScreenFields::default();
         self.pushed_firmware = None;
         self.pushed_personality = None;
+        self.stage = None;
     }
 
     pub fn view(&self, exp: &Expectations) -> DeviceView {
@@ -297,5 +382,29 @@ impl DeviceHandle {
             }
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod stage_tests {
+    use super::*;
+
+    #[test]
+    fn stage_record_lifecycle() {
+        let t0 = Instant::now();
+        let mut r = StageRecord::start(None, t0);
+        assert!(r.info_for("1").is_none(), "nothing while staging");
+        r.pass(t0); // not staged yet: ignored
+        r.finish(true, false);
+        let i = r.info_for("1").unwrap();
+        assert_eq!((i.result.as_str(), i.time_to_pass_secs), ("Staged", None));
+        assert!(r.info_for("2").is_none(), "claimed by the first unit");
+        r.pass(t0 + Duration::from_secs(75));
+        let i = r.info_for("1").unwrap();
+        assert_eq!((i.result.as_str(), i.time_to_pass_secs), ("Passed", Some(75)));
+        let mut f = StageRecord::start(Some("9".into()), t0);
+        f.finish(false, false);
+        f.pass(t0);
+        assert_eq!(f.info_for("9").unwrap().result, "Failed");
     }
 }

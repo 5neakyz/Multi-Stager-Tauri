@@ -25,6 +25,7 @@ fn sim_with(id: u32, model: SimModel, behaviour: SimBehaviour) -> SimTransport {
         behaviour,
         imei: format!("{imei}{}", luhn_check_digit(&imei)),
         dvr: SimDvr::Fitted,
+        dvr_storage: Default::default(),
     });
     let name = format!("SIM{id}");
     let mut sim = SimTransport::new(&name, id);
@@ -337,6 +338,7 @@ fn sim_with_dvr(id: u32, dvr: SimDvr) -> SimTransport {
         behaviour: SimBehaviour::Normal,
         imei: format!("{imei}{}", luhn_check_digit(&imei)),
         dvr,
+        dvr_storage: Default::default(),
     });
     SimTransport::new(&format!("SIM{id}"), id)
 }
@@ -357,16 +359,16 @@ fn dvr_screen_opens_with_lowercase_keys_and_redraws() {
     sim.write_all(b"o").unwrap();
     let out = drain(&mut sim, Duration::from_millis(30));
     let snap = dvr::parse(&screen_of(&out)).expect("complete DVR frame");
-    // Already up 5 min: the DVR is healthy.
+    // Already up 5 min: the DVR is healthy, storage reported.
     assert!(snap.connected());
     assert_eq!(snap.fault_code(), Some(0));
     assert_eq!((snap.detected_count(), snap.ok_count()), (4, 4));
     assert_eq!(snap.status.as_ref().unwrap().code, "A1");
-    let first = snap.last_server_secs.unwrap();
-    // Redraws every second; the counter goes up.
+    assert_eq!(snap.storage_gb(), Some(1000));
+    assert_eq!(snap.last_server_secs, None, "Never: no server on the bench");
+    // Redraws every second.
     let out = drain(&mut sim, Duration::from_millis(1_150));
-    let again = dvr::parse(&screen_of(&out)).expect("redrawn");
-    assert!(again.last_server_secs.unwrap() > first);
+    assert!(dvr::parse(&screen_of(&out)).is_some(), "redrawn");
     // ESC leaves it.
     sim.write_all(&[ESC]).unwrap();
     let out = drain(&mut sim, Duration::from_millis(1_100));
@@ -388,55 +390,129 @@ fn dvr_screen_ignores_upper_case_keys() {
 }
 
 #[test]
-fn dvr_frame_matches_the_captured_layout() {
+fn dvr_frame_matches_the_real_capture() {
+    use profile::CamSim::Known;
     let state = profile::DvrSim {
+        identified: true,
         connected: true,
-        cameras: [Some(("01", "02")); 4],
-        fault: 200,
-        cameras_on: true,
-        last_server_secs: 88,
+        mac: "BA27EBFFFEB592EF".into(),
+        battery: (1, 4021, "Charging"),
+        fault: 0,
+        analog_hub: "Not found",
+        storage: Some("1000GB"),
+        cameras: [
+            Known { status: "01", err: "00", full_model: true },
+            Known { status: "03", err: "00", full_model: true },
+            Known { status: "03", err: "00", full_model: true },
+            Known { status: "03", err: "00", full_model: true },
+        ],
     };
     let frame = profile::dvr_screen(&state);
-    let captured = include_str!("../../../tests/fixtures/dvr_standard.txt");
-    let ours: Vec<&str> = frame.trim_start_matches("\x1b[2J").split("\r\n").collect();
-    let theirs: Vec<&str> = captured.split('\n').collect();
+    let captured = include_str!("../../../tests/fixtures/dvr_bench_1000gb.txt");
+    // The fixture's first line is a note; the log it came from trimmed line ends.
+    let theirs: Vec<&str> = captured.lines().skip(1).collect();
+    let ours: Vec<String> = frame
+        .trim_start_matches("\x1b[2J")
+        .split("\r\n")
+        .map(|l| l.trim_end().to_string())
+        .collect();
     assert_eq!(ours, theirs);
 }
 
 #[test]
-fn dvr_comes_up_after_a_boot() {
+fn dvr_follows_the_bench_timeline_after_a_boot() {
     use crate::parsing::dvr;
+    let parse = |s: &profile::DvrSim| dvr::parse(&screen_of(&profile::dvr_screen(s))).unwrap();
     let mut sim = sim_with_dvr(162, SimDvr::Fitted);
+    // × 0.02: identified 660 ms, connected 720 ms, all cameras OK 2000 ms.
     sim.boot = Instant::now();
-    assert!(!sim.dvr_state().connected);
-    // × 0.02: Connected at 160 ms, last camera OK at 720 ms.
-    std::thread::sleep(Duration::from_millis(200));
-    let s = sim.dvr_state();
-    assert!(s.connected);
-    assert_eq!(s.fault, 20, "waiting for cameras");
-    std::thread::sleep(Duration::from_millis(250));
-    assert_eq!(sim.dvr_state().fault, 200, "cameras coming up");
-    std::thread::sleep(Duration::from_millis(400));
-    let s = sim.dvr_state();
-    assert_eq!((s.fault, s.cameras_on), (0, true));
-    let snap = dvr::parse(&screen_of(&profile::dvr_screen(&s))).unwrap();
-    assert!(snap.all_detected_ok());
+    let s = parse(&sim.dvr_state());
+    assert!(!s.connected());
+    assert_eq!(s.dvr_type, Some((0, "Unknown".into())));
+    assert_eq!(s.mac.as_deref(), Some("0000000000000000"));
+    assert_eq!(s.battery.as_ref().unwrap().state.as_deref(), Some("Test"));
+
+    // Identified, not connected: cameras detected without UIDs.
+    sim.boot = Instant::now() - Duration::from_millis(680);
+    let s = parse(&sim.dvr_state());
+    assert!(!s.connected());
+    assert_eq!(s.fw_version.as_deref(), Some(profile::DVR_FW));
+    assert_eq!(s.detected_count(), 4);
+    assert!(s.cameras.iter().take(4).all(|c| c.pending()));
+    assert_eq!(s.cameras[0].model.as_deref(), Some("Analog"));
+
+    // Connected: storage at once (1000GB), battery Fault/Standby, cameras pending.
+    sim.boot = Instant::now() - Duration::from_millis(740);
+    let s = parse(&sim.dvr_state());
+    assert!(s.connected());
+    assert_eq!(s.status.as_ref().unwrap().flags, vec!["Connected", "Cameras On", "Requests"]);
+    assert_eq!(s.storage_gb(), Some(1000));
+    assert_eq!(s.battery.as_ref().unwrap().state.as_deref(), Some("Fault/Standby"));
+    assert_eq!(s.ok_count(), 0);
+    assert_eq!(crate::dvr::fail_reason(&s), None, "production check passes before the cameras");
+
+    // Charging; Rear UID read, Right/Left showing their partial model.
+    sim.boot = Instant::now() - Duration::from_millis(1_120);
+    let s = parse(&sim.dvr_state());
+    assert_eq!(s.battery.as_ref().unwrap().state.as_deref(), Some("Charging"));
+    assert_eq!(s.cameras[2].uid.as_deref(), Some("02000BFFFEEE77E7"));
+    assert_eq!(s.cameras[1].model.as_deref(), Some("FH8856V2_GC2053"));
+    assert!(s.cameras[0].pending(), "Front UID comes last");
+
+    // All four cameras OK, fault 0 throughout.
+    sim.boot = Instant::now() - Duration::from_millis(2_100);
+    let s = parse(&sim.dvr_state());
+    assert_eq!((s.ok_count(), s.fault_code()), (4, Some(0)));
+    assert_eq!(s.cameras[1].model.as_deref(), Some("FH8856V2_GC2053,IPC-FH8852V210"));
+}
+
+#[test]
+fn dvr_storage_options() {
+    let mut sim = sim_with_dvr(166, SimDvr::Fitted);
+    sim.dvr_storage = SimStorage::Gb4000;
+    // × 0.02: connected 720 ms, 4000GB 107 s × 0.02 = 2140 ms later.
+    sim.boot = Instant::now() - Duration::from_millis(1_000);
+    assert_eq!(sim.dvr_state().storage, None, "4000GB reported late");
+    sim.boot = Instant::now() - Duration::from_millis(3_000);
+    assert_eq!(sim.dvr_state().storage, Some("4000GB"));
+    sim.dvr_storage = SimStorage::None;
+    assert_eq!(sim.dvr_state().storage, None);
 }
 
 #[test]
 fn dvr_options_fault_and_not_fitted() {
     use crate::parsing::dvr;
-    let fault = sim_with_dvr(163, SimDvr::CameraFault).dvr_state();
-    let snap = dvr::parse(&screen_of(&profile::dvr_screen(&fault))).unwrap();
+    let mut fault = sim_with_dvr(163, SimDvr::CameraFault);
+    fault.boot = Instant::now() - Duration::from_secs(10);
+    let snap = dvr::parse(&screen_of(&profile::dvr_screen(&fault.dvr_state()))).unwrap();
     assert_eq!(snap.fault_code(), Some(200));
-    assert_eq!(snap.cameras[1].status.as_deref(), Some("01"));
+    assert_eq!(
+        (snap.cameras[1].status.as_deref(), snap.cameras[1].err.as_deref()),
+        (Some("01"), Some("02"))
+    );
     assert!(!snap.cameras[1].ok());
+    assert_eq!(snap.ok_count(), 3);
 
     let none = sim_with_dvr(164, SimDvr::None).dvr_state();
     let snap = dvr::parse(&screen_of(&profile::dvr_screen(&none))).unwrap();
     assert!(!snap.connected());
     assert_eq!(snap.detected_count(), 0);
-    assert_eq!(snap.mac, None);
+    assert_eq!(snap.storage_gb(), None);
+}
+
+#[test]
+fn bench_power_silences_and_cold_boots_units() {
+    let mut sim = sim_with_dvr(167, SimDvr::Fitted);
+    drain(&mut sim, Duration::from_millis(20));
+    sim.apply_bench_power(Some(false));
+    sim.write_all(&[ESC]).unwrap();
+    assert!(drain(&mut sim, Duration::from_millis(100)).is_empty(), "no power: silent");
+    sim.apply_bench_power(Some(true));
+    assert!(sim.boot.elapsed() < Duration::from_secs(1), "cold boot");
+    // The DVR starts from scratch after the boot.
+    assert!(!sim.dvr_state().connected);
+    let out = drain(&mut sim, Duration::from_millis(1_500));
+    assert!(out.contains("Hello from"), "boot log: {out:?}");
 }
 
 #[test]
@@ -445,4 +521,5 @@ fn old_sim_device_settings_have_a_dvr() {
         serde_json::from_str(r#"{"id":1,"model":"sg14","behaviour":"normal","imei":"350000000000001"}"#)
             .unwrap();
     assert_eq!(d.dvr, SimDvr::Fitted);
+    assert_eq!(d.dvr_storage, SimStorage::Gb1000);
 }
