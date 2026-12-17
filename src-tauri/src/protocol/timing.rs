@@ -84,6 +84,32 @@ pub const DVR_PASS_WINDOW: Duration = Duration::from_secs(10 * 60);
 /// DVR frame is re-reported by the actor this often (the screen redraws every 1 s).
 pub const DVR_EMIT_INTERVAL: Duration = Duration::from_secs(1);
 
+/// DVR update: after the tracker restarts, wait this long for the DVR to
+/// show `Connected` on the DVR Commissioning screen before pressing `u`
+/// (the bench DVR took ~36 s after a tracker boot).
+pub const DVR_UPDATE_CONNECT_WAIT: Duration = Duration::from_secs(3 * 60);
+/// DVR update: state 0 (no package stored) this long after the push → fail.
+pub const DVR_UPDATE_NO_PACKAGE: Duration = Duration::from_secs(15);
+/// DVR update: still state 3 (package stored) this long after `u` → press again.
+pub const DVR_UPDATE_PRESS_RETRY: Duration = Duration::from_secs(10);
+/// DVR update: `u` presses before giving up on state 3.
+pub const DVR_UPDATE_PRESSES: u32 = 3;
+/// DVR update: state 5 (waiting for DVR response) this long → fail. Real
+/// units leave it within ~2 s; the failed bench run sat there for minutes.
+pub const DVR_UPDATE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(90);
+/// DVR update: no `Progress` change this long while sending (states 7/8) → fail.
+/// A 488 KB package takes ~84 s at ~6 KB/s.
+pub const DVR_UPDATE_STALL: Duration = Duration::from_secs(60);
+/// DVR update: any other state (validating…) this long → fail.
+pub const DVR_UPDATE_STATE_TIMEOUT: Duration = Duration::from_secs(120);
+/// DVR update: no update screen frame for this long → re-open it once.
+pub const DVR_UPDATE_FRAME_GAP: Duration = Duration::from_secs(10);
+/// DVR update: the whole update screen phase, from opening it to state 10.
+pub const DVR_UPDATE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// DVR update: after state 10, wait this long for the DVR Commissioning
+/// screen to show the new F/W (the bench DVR took ~90 s).
+pub const DVR_UPDATE_VERIFY_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
 /// Terminal bytes are batched and emitted to the UI at most this often.
 pub const TERMINAL_EMIT_INTERVAL: Duration = Duration::from_millis(30);
 /// Screen text is re-parsed for fields at most this often.

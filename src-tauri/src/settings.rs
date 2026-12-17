@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::parsing::{firmware, personality};
+use crate::parsing::{dvr_update, firmware, personality};
 use crate::power::PowerConfig;
 use crate::protocol::commands::{self, CommandId};
 use crate::serial::sim::{self, SimDevice, SimSpeed};
@@ -135,8 +135,6 @@ pub struct Settings {
     pub records_dir: Option<String>,
     /// Custom log folder; `None` = the shared default (ProgramData).
     pub log_dir: Option<String>,
-    /// Settings → General: show the Maintenance view in the activity bar.
-    pub show_maintenance: bool,
     /// Settings → General: show the Logs view in the activity bar.
     pub show_logs: bool,
     /// Settings → General: show the Tracker view in the activity bar.
@@ -150,10 +148,16 @@ pub struct Settings {
     pub power: PowerConfig,
     /// Settings → Dev: show the DVR Monitor view.
     pub dvr_monitor: bool,
+    /// Setup → DVR update: the DVR firmware package (`.deb`) the DVR
+    /// Monitor's Update button installs. Never part of a staging run.
+    pub dvr_firmware: Option<String>,
     /// Settings → Dev: show the Auto button in the Devices toolbar.
     pub auto_stage: bool,
     /// Auto stage: check in on a slot after this many seconds of silence.
     pub auto_silence_secs: u32,
+    /// Settings → Devices: Connect opens ports and marks them Ready without
+    /// the alive check (for a port with nothing, or something else, attached).
+    pub skip_alive_check: bool,
     pub next_custom_id: u32,
 }
 
@@ -200,15 +204,16 @@ impl Default for Settings {
             legacy_tracker_path: None,
             records_dir: None,
             log_dir: None,
-            show_maintenance: true,
             show_logs: true,
             show_tracker: true,
             dev_log: false,
             power_supply: false,
             power: PowerConfig::default(),
             dvr_monitor: false,
+            dvr_firmware: None,
             auto_stage: false,
             auto_silence_secs: AUTO_SILENCE_DEFAULT,
+            skip_alive_check: false,
             next_custom_id: 1,
         }
     }
@@ -273,6 +278,9 @@ impl Settings {
         let mut seen = std::collections::HashSet::new();
         self.steps.retain(|s| seen.insert(s.id.clone()));
         self.repair_sim_devices();
+        if self.dvr_firmware.as_deref().is_some_and(|p| p.trim().is_empty()) {
+            self.dvr_firmware = None;
+        }
         self.set_post_staging(self.post_staging.clone());
         self.auto_silence_secs = self
             .auto_silence_secs
@@ -443,6 +451,34 @@ pub struct StepView {
     pub detail: Option<String>,
 }
 
+/// Setup → DVR update: the chosen DVR package and its version (`state://dvr-firmware`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DvrFirmwareView {
+    pub path: Option<String>,
+    pub file_name: Option<String>,
+    pub file_size: Option<u64>,
+    pub file_exists: bool,
+    /// The package version (`2.18-9`), from the file name or the package.
+    pub version: Option<String>,
+}
+
+pub fn dvr_firmware_view(path: Option<&str>) -> DvrFirmwareView {
+    let meta = path.and_then(|p| fs::metadata(p).ok()).filter(|m| m.is_file());
+    DvrFirmwareView {
+        path: path.map(String::from),
+        file_name: path.map(|p| {
+            Path::new(p)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| p.to_string())
+        }),
+        file_size: meta.as_ref().map(|m| m.len()),
+        file_exists: meta.is_some(),
+        version: path.and_then(dvr_update::package_version),
+    }
+}
+
 pub fn step_views(steps: &[Step]) -> Vec<StepView> {
     steps
         .iter()
@@ -544,8 +580,8 @@ mod tests {
         assert!(s.log_dir.is_none());
         assert!(!s.auto_stage);
         assert!(!s.dvr_monitor);
+        assert!(s.dvr_firmware.is_none());
         // Settings saved before these existed keep these views visible.
-        assert!(s.show_maintenance);
         assert!(s.show_logs);
         assert!(s.show_tracker);
         assert_eq!(s.auto_silence_secs, AUTO_SILENCE_DEFAULT);

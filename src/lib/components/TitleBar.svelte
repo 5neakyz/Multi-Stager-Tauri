@@ -28,7 +28,6 @@
   const VIEW_NAMES: Record<string, string> = {
     devices: 'Devices',
     setup: 'Setup',
-    maintenance: 'Maintenance',
     tracker: 'Database',
     logs: 'Logs',
     devlog: 'Logs',

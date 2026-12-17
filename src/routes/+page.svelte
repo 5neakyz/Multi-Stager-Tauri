@@ -11,7 +11,6 @@
   import Toasts from '$lib/components/Toasts.svelte';
   import DevicesView from '$lib/views/DevicesView.svelte';
   import SetupView from '$lib/views/SetupView.svelte';
-  import MaintenanceView from '$lib/views/MaintenanceView.svelte';
   import DatabaseView from '$lib/views/DatabaseView.svelte';
   import LogsView from '$lib/views/LogsView.svelte';
   import SettingsView from '$lib/views/SettingsView.svelte';
@@ -42,8 +41,6 @@
       <section class="view">
         {#if view === 'setup'}
           <SetupView />
-        {:else if view === 'maintenance' && app.settings.showMaintenance}
-          <MaintenanceView />
         {:else if view === 'tracker' && app.settings.showTracker}
           <DatabaseView />
         {:else if (view === 'logs' && logsShown) || (view === 'devlog' && app.settings.devLog)}

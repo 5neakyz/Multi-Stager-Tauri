@@ -4,7 +4,10 @@
   // bench's program-powersupply.py. Rust owns the supply state
   // (`state://power`); this view shows it and sends requests. The form values
   // are kept in settings so they survive switching views and restarts.
-  // The meter (Rust) reads the measured volts and amps about once a second.
+  // Connect checks the supply answers and reserves its port; while connected
+  // the meter (Rust) reads the measured volts and amps about once a second.
+  // The IO board section drives a USB-OPTO-RLY88 relay board (`state://io`):
+  // its port stays open from Connect to Disconnect.
   import { onDestroy } from 'svelte';
   import { api } from '$lib/api';
   import { amps, volts } from '$lib/format';
@@ -12,6 +15,7 @@
   import { confirm } from '$lib/state/ui.svelte';
 
   const SIM_PORT = 'SIMPSU';
+  const SIM_IO_PORT = 'SIMIO';
   const p = $derived(app.power);
   const cfg = app.settings.power;
 
@@ -19,9 +23,18 @@
   let voltage = $state(cfg.voltage);
   let onMinutes = $state(cfg.onMinutes);
   let offMinutes = $state(cfg.offMinutes);
+  let ioPort = $state(cfg.ioPort ?? '');
+
+  const io = $derived(app.io);
 
   const cycling = $derived(p.cycle !== null);
   const locked = $derived(p.busy || cycling);
+  const connected = $derived(p.connected);
+  // While connected, the form shows the connected port.
+  $effect(() => {
+    if (p.connected && p.port && p.port !== port) port = p.port;
+  });
+  const ending = $derived(p.cycle?.phase === 'stopping' || p.cycle?.phase === 'interrupting');
   const unitPorts = $derived(new Set(app.devices.map((d) => d.port)));
 
   // Real serial ports, plus the simulated supply while the simulator is on.
@@ -37,18 +50,44 @@
   });
   const portIsUnit = $derived(unitPorts.has(port));
 
+  // IO board ports: real ports, plus the simulated board while the simulator is on.
+  const ioPortOptions = $derived.by(() => {
+    const list = app.ports
+      .filter((x) => !x.simulated)
+      .map((x) => ({ name: x.name, label: `${x.name} — ${x.description}` }));
+    if (app.settings.simulatorEnabled)
+      list.push({ name: SIM_IO_PORT, label: `${SIM_IO_PORT} — Simulated IO board` });
+    if (ioPort && !list.some((x) => x.name === ioPort))
+      list.unshift({ name: ioPort, label: `${ioPort} — not found` });
+    return list;
+  });
+  const ioTaken = (name: string) => unitPorts.has(name) || name === port;
+  const ioConnectedPort = $derived(io.connected ? io.port : null);
+  const CHANNELS = [1, 2, 3, 4, 5, 6, 7, 8];
+
   function save() {
     api.setPowerConfig({
       port: port || null,
       voltage,
       onMinutes: Math.max(1, Math.floor(Number(onMinutes) || 1)),
       offMinutes: Math.max(1, Math.floor(Number(offMinutes) || 1)),
+      ioPort: ioPort || null,
     });
   }
 
   const setVoltage = () => api.powerSetVoltage(port, String(voltage));
   const toggle = () => api.powerToggleOutput(port);
   const refresh = () => api.powerRefresh(port);
+
+  async function interrupt() {
+    const ok = await confirm({
+      title: 'Interrupt power cycle?',
+      message: `The cycle ends now and the output on ${p.port ?? port} stays ${p.output === true ? 'ON' : p.output === false ? 'OFF' : 'as it is'}.`,
+      detail: 'Use Stop instead to end the cycle with the output switched OFF.',
+      confirmLabel: 'Interrupt',
+    });
+    if (ok) api.powerInterruptCycle();
+  }
 
   async function runOrStop() {
     if (cycling) {
@@ -59,8 +98,8 @@
     const off = Math.floor(Number(offMinutes));
     const ok = await confirm({
       title: 'Start power cycle?',
-      message: `The output on ${port} will switch ON for ${on} min, then OFF for ${off} min, repeating until you press Stop.`,
-      detail: `Each ON phase delivers the supply's current setpoint${p.setpoint ? ` (${p.setpoint} V)` : ''}. Stopping or closing the app switches the output OFF.`,
+      message: `The output on ${port} will switch ON for ${on} min, then OFF for ${off} min, repeating until you press Stop or Interrupt.`,
+      detail: `Each ON phase delivers the supply's current setpoint${p.setpoint ? ` (${p.setpoint} V)` : ''}. Stopping or closing the app switches the output OFF; Interrupt leaves it as it is.`,
       confirmLabel: 'Start cycle',
     });
     if (ok) api.powerStartCycle(port, on, off);
@@ -87,7 +126,9 @@
           ? 'OFF time left'
           : p.cycle.phase === 'starting'
             ? 'Starting…'
-            : 'Stopping…',
+            : p.cycle.phase === 'interrupting'
+              ? 'Interrupting…'
+              : 'Stopping…',
   );
 </script>
 
@@ -129,7 +170,7 @@
     {/if}
   </div>
   <div class="message" class:error={p.error} role="status">
-    {#if p.busy || p.cycle?.phase === 'starting' || p.cycle?.phase === 'stopping'}
+    {#if p.busy || p.cycle?.phase === 'starting' || ending}
       <i class="codicon codicon-loading codicon-modifier-spin"></i>
     {:else if p.error}
       <i class="codicon codicon-error"></i>
@@ -141,27 +182,34 @@
       <i class="codicon codicon-warning"></i>
       <span class="selectable">Readings unavailable: {p.readingError} (retrying)</span>
     </div>
-  {:else if !port}
-    <div class="message muted">Choose the supply's port to see live voltage and current.</div>
+  {:else if !connected}
+    <div class="message muted">Connect to the supply to see live voltage and current.</div>
   {/if}
 
   <section>
     <h2>Connection</h2>
     <div class="setting">
       <div class="name">Serial port</div>
-      <div class="desc muted">The supply's USB port. 9600 baud, 8N1; opened only while talking to it.</div>
+      <div class="desc muted">
+        The supply's USB port. 9600 baud, 8N1. Connect checks that the supply answers and keeps the
+        port for it until Disconnect; the port is opened only while talking to the supply.
+      </div>
       <div class="row">
         <select
           class="input port"
           bind:value={port}
-          disabled={locked}
+          disabled={locked || connected}
           onchange={save}
           aria-label="Power supply serial port"
         >
           <option value="" disabled>Choose a port…</option>
           {#each portOptions as o (o.name)}
-            <option value={o.name} disabled={unitPorts.has(o.name)}>
-              {o.label}{unitPorts.has(o.name) ? ' (connected as a unit)' : ''}
+            <option value={o.name} disabled={unitPorts.has(o.name) || o.name === ioConnectedPort}>
+              {o.label}{unitPorts.has(o.name)
+                ? ' (connected as a unit)'
+                : o.name === ioConnectedPort
+                  ? ' (IO board)'
+                  : ''}
             </option>
           {/each}
         </select>
@@ -169,14 +217,34 @@
           class="icon-btn"
           title="Refresh port list"
           aria-label="Refresh port list"
-          disabled={locked}
+          disabled={locked || connected}
           onclick={() => api.refreshPorts()}
         >
           <i class="codicon codicon-refresh"></i>
         </button>
-        <button class="btn secondary small" disabled={!port || locked || portIsUnit} onclick={refresh}>
-          Read status
-        </button>
+        {#if connected}
+          <button class="btn secondary small" disabled={locked} onclick={() => api.powerDisconnect()}>
+            Disconnect
+          </button>
+          <button class="btn secondary small" disabled={locked} onclick={refresh}>Read status</button>
+        {:else}
+          <button
+            class="btn small"
+            disabled={!port || locked || portIsUnit || port === ioConnectedPort}
+            onclick={() => api.powerConnect(port)}
+          >
+            Connect
+          </button>
+        {/if}
+      </div>
+      <div class="message io-status" class:ok={connected} role="status">
+        {#if connected}
+          <i class="codicon codicon-pass-filled"></i>
+          <span>Connected on {p.port}</span>
+        {:else}
+          <i class="codicon codicon-debug-disconnect"></i>
+          <span>Not connected</span>
+        {/if}
       </div>
       {#if portIsUnit}
         <div class="warn-note"><i class="codicon codicon-warning"></i> {port} is connected as a unit.</div>
@@ -207,7 +275,7 @@
           />
           <span class="unit">V</span>
         </span>
-        <button class="btn secondary small" type="submit" disabled={!port || locked || portIsUnit}>
+        <button class="btn secondary small" type="submit" disabled={!connected || locked}>
           Set voltage
         </button>
       </form>
@@ -219,7 +287,7 @@
         <button
           class="btn small"
           class:danger={p.output === true}
-          disabled={!port || locked || portIsUnit}
+          disabled={!connected || locked}
           onclick={toggle}
         >
           <i class="codicon codicon-zap"></i>
@@ -233,8 +301,9 @@
     <h2>Power cycle</h2>
     <div class="setting">
       <div class="desc muted">
-        Switch the output ON, wait, switch it OFF, wait, and repeat until stopped. Stopping, an
-        error, or closing the app always leaves the output OFF.
+        Switch the output ON, wait, switch it OFF, wait, and repeat until stopped. Stop, an error,
+        or closing the app leaves the output OFF. Interrupt ends the cycle and leaves the output as
+        it is.
       </div>
       <div class="row cycle-row">
         <label class="field">
@@ -267,10 +336,22 @@
             <span class="unit">min</span>
           </span>
         </label>
+        {#if cycling}
+          <button
+            class="btn secondary small run-btn"
+            title="End the cycle and leave the output as it is"
+            disabled={ending}
+            onclick={interrupt}
+          >
+            <i class="codicon codicon-debug-pause"></i>
+            {p.cycle?.phase === 'interrupting' ? 'Interrupting…' : 'Interrupt'}
+          </button>
+        {/if}
         <button
           class="btn small run-btn"
           class:danger={cycling}
-          disabled={cycling ? p.cycle?.phase === 'stopping' : !port || p.busy || portIsUnit}
+          title={cycling ? 'End the cycle and switch the output OFF' : undefined}
+          disabled={cycling ? p.cycle?.phase === 'stopping' : !connected || p.busy}
           onclick={runOrStop}
         >
           {#if cycling}
@@ -279,6 +360,96 @@
           {:else}
             <i class="codicon codicon-play"></i> Run
           {/if}
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>IO board</h2>
+    <div class="setting">
+      <div class="name">Connection</div>
+      <div class="desc muted">
+        USB-OPTO-RLY88 relay board. The port stays open until you press Disconnect; the relays keep
+        their state when it closes.
+      </div>
+      <div class="row">
+        <select
+          class="input port"
+          bind:value={ioPort}
+          disabled={io.connected}
+          onchange={save}
+          aria-label="IO board serial port"
+        >
+          <option value="" disabled>Choose a port…</option>
+          {#each ioPortOptions as o (o.name)}
+            <option value={o.name} disabled={ioTaken(o.name)}>
+              {o.label}{unitPorts.has(o.name)
+                ? ' (connected as a unit)'
+                : o.name === port
+                  ? ' (power supply)'
+                  : ''}
+            </option>
+          {/each}
+        </select>
+        <button
+          class="icon-btn"
+          title="Refresh port list"
+          aria-label="Refresh port list"
+          disabled={io.connected}
+          onclick={() => api.refreshPorts()}
+        >
+          <i class="codicon codicon-refresh"></i>
+        </button>
+        {#if io.connected}
+          <button class="btn secondary small" onclick={() => api.ioDisconnect()}>Disconnect</button>
+        {:else}
+          <button
+            class="btn small"
+            disabled={!ioPort || ioTaken(ioPort)}
+            onclick={() => api.ioConnect(ioPort)}
+          >
+            Connect
+          </button>
+        {/if}
+      </div>
+      <div class="message io-status" class:error={io.error} class:ok={io.connected} role="status">
+        {#if io.error}
+          <i class="codicon codicon-error"></i>
+        {:else if io.connected}
+          <i class="codicon codicon-pass-filled"></i>
+        {:else}
+          <i class="codicon codicon-debug-disconnect"></i>
+        {/if}
+        <span class="selectable">
+          {io.connected ? `${io.port}: ${io.message}` : io.message}
+        </span>
+      </div>
+    </div>
+    <div class="setting">
+      <div class="name">Channels</div>
+      <div class="desc muted">Click a channel to switch its relay. Lit = relay powered.</div>
+      <div class="channels" role="group" aria-label="IO board channels">
+        {#each CHANNELS as ch (ch)}
+          {@const on = io.channels[ch - 1] === true}
+          <button
+            class="channel"
+            class:on
+            aria-pressed={on}
+            title={`Channel ${ch}: ${on ? 'ON — click to switch off' : 'OFF — click to switch on'}`}
+            disabled={!io.connected}
+            onclick={() => api.ioSetChannel(ch, !on)}
+          >
+            Ch{ch}
+          </button>
+        {/each}
+      </div>
+      <div class="row">
+        <button class="btn secondary small" disabled={!io.connected} onclick={() => api.ioAllOff()}>
+          All off
+        </button>
+        <button class="btn secondary small" disabled={!io.connected} onclick={() => api.ioRefresh()}>
+          Read states
         </button>
       </div>
     </div>
@@ -432,5 +603,40 @@
   }
   .message.error {
     color: var(--fail);
+  }
+
+  /* ---- IO board ---- */
+  .io-status {
+    margin-top: 2px;
+  }
+  .io-status.ok {
+    color: var(--pass);
+  }
+  .channels {
+    display: grid;
+    grid-template-columns: repeat(4, 72px);
+    gap: 8px;
+    margin: 4px 0 4px;
+  }
+  .channel {
+    height: 34px;
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    background: var(--bg-elevated);
+    color: var(--fg-strong);
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .channel:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+  .channel.on {
+    background: color-mix(in srgb, var(--pass) 30%, transparent);
+    border-color: var(--pass);
+    color: var(--pass);
+  }
+  .channel:disabled {
+    opacity: 0.5;
+    cursor: default;
   }
 </style>

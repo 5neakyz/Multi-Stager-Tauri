@@ -4,15 +4,25 @@
   // and runs the production check on each power-on: Connected + storage
   // reported (cameras are shown but not judged; they are tested in service).
   // Each PASS goes to dvr_records.csv. This view shows `state://dvr`, the
-  // `dvr://change` lines and the bench supply's live readings. It offers no
-  // DVR action buttons: to commission or decommission, the operator unlocks
-  // the keys and types on the unit's terminal.
+  // `dvr://change` lines and the bench supply's live readings. To commission
+  // or decommission, the operator unlocks the keys and types on the unit's
+  // terminal. The one DVR action here is Update: it installs the Setup → DVR
+  // update package (`state://dvr-update`), and the F/W cell is green when the
+  // DVR already runs that version, red when it doesn't.
   import { onDestroy } from 'svelte';
   import { api } from '$lib/api';
-  import { amps, volts } from '$lib/format';
+  import { amps, bytes, volts } from '$lib/format';
+  import { confirm } from '$lib/state/ui.svelte';
   import { app, isRunning } from '$lib/state/app.svelte';
   import { unlockDvrKeys } from '$lib/dvrKeys';
-  import type { DvrCamera, DvrChange, DvrSnapshot, DvrView, DeviceView } from '$lib/types';
+  import type {
+    DvrCamera,
+    DvrChange,
+    DvrSnapshot,
+    DvrUpdateView,
+    DvrView,
+    DeviceView,
+  } from '$lib/types';
 
   const TIMELINE_LIMIT = 300;
 
@@ -31,6 +41,80 @@
     dev.state === 'ready' && !d?.monitoring && !running;
   const startable = $derived(cards.filter((c) => canStart(c.dev, c.dvr)).map((c) => c.dev.port));
   const monitoring = $derived(app.dvr.some((d) => d.monitoring));
+
+  // ---- DVR firmware (Setup → DVR update) ---------------------------------------------
+  const fwFile = $derived(app.dvrFirmware);
+  /** The latest version, when the file exists and has one. */
+  const latest = $derived(fwFile.fileExists ? fwFile.version : null);
+  const updates = $derived(new Map(app.dvrUpdates.map((u) => [u.port, u])));
+
+  /** Same rule as Rust: `1.0.1_2.18-9` matches `2.18-9` (or the full string). */
+  function fwMatches(fw: string | null | undefined, version: string) {
+    const f = (fw ?? '').trim();
+    const v = version.trim();
+    return !!f && !!v && (f === v || f.split('_').pop() === v);
+  }
+  function fwTone(fw: string | null | undefined): '' | 'ok' | 'bad' {
+    if (!latest || !fw) return '';
+    return fwMatches(fw, latest) ? 'ok' : 'bad';
+  }
+  const canUpdate = (dev: DeviceView, u: DvrUpdateView | null) =>
+    dev.state === 'ready' && !running && fwFile.fileExists && !u?.active;
+  function updateTitle(dev: DeviceView, u: DvrUpdateView | null) {
+    if (!fwFile.path) return 'Choose the DVR firmware file in Setup → DVR update';
+    if (!fwFile.fileExists) return `${fwFile.fileName} not found: choose it again in Setup`;
+    if (running) return 'Not during a run';
+    if (u?.active) return 'Updating';
+    if (dev.state !== 'ready') return 'The unit must be at its main menu (Ready)';
+    return `Install ${fwFile.fileName} on this DVR`;
+  }
+
+  async function startUpdate(dev: DeviceView, d: DvrView | null) {
+    const fw = d?.snapshot?.fwVersion ?? null;
+    const same = !!latest && fwMatches(fw, latest);
+    const ok = await confirm({
+      title: `Update the DVR on ${dev.port}?`,
+      message:
+        `Installs ${fwFile.fileName}${fwFile.version ? ` (version ${fwFile.version})` : ''}. ` +
+        `The DVR reports ${fw ?? 'no firmware version yet'}.` +
+        (same ? ' It already runs this version.' : ''),
+      detail:
+        'Takes about 4 minutes: the package goes to the tracker (which restarts), the tracker ' +
+        'sends it to the DVR, then the DVR reboots. Keep the bench powered. Typed keys are ' +
+        'blocked until it finishes.',
+      confirmLabel: 'Update',
+    });
+    if (ok) api.dvrUpdateStart(dev.port);
+  }
+
+  // Update progress: the stage each phase belongs to.
+  const STAGES = ['Package → tracker', 'Tracker restart', 'DVR connected', 'Tracker → DVR', 'DVR reboot'];
+  const STAGE_OF: Record<string, number> = {
+    pushing: 0,
+    storing: 1,
+    connecting: 2,
+    opening: 3,
+    updating: 3,
+    rebooting: 4,
+  };
+  function stageTone(u: DvrUpdateView, i: number) {
+    const at = STAGE_OF[u.phase] ?? STAGES.length;
+    return i < at ? 'done' : i === at ? 'now' : '';
+  }
+  /** The progress bar for the current stage: percent and text, or null. */
+  function updateBar(u: DvrUpdateView): { pct: number; text: string } | null {
+    if (u.phase === 'pushing' && u.total > 0)
+      return { pct: (100 * u.sent) / u.total, text: `${bytes(u.sent)} / ${bytes(u.total)}` };
+    if (u.phase === 'updating' && u.dvrProgress) {
+      const [a, b] = u.dvrProgress;
+      return { pct: b > 0 ? (100 * a) / b : 0, text: `${bytes(a)} / ${bytes(b)}` };
+    }
+    return null;
+  }
+  function elapsed(u: DvrUpdateView) {
+    const s = Math.max(0, Math.floor(((u.finishedAt ?? now) - u.startedAt) / 1000));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  }
 
   function changesFor(port: string): DvrChange[] {
     const out: DvrChange[] = [];
@@ -120,14 +204,15 @@
         </span>
       {:else if supply?.readingError}
         <span class="meter muted" title={supply.readingError}>no supply readings</span>
-      {:else if supply && !app.settings.power.port}
-        <span class="meter muted">choose the supply's port in Power Supply for readings</span>
+      {:else if supply && !supply.connected}
+        <span class="meter muted">connect the supply in Power Supply for readings</span>
       {/if}
     </div>
   {/if}
 
   {#each cards as { dev, dvr: d } (dev.port)}
     {@const a = age(d)}
+    {@const u = updates.get(dev.port) ?? null}
     {@const snap = d?.snapshot ?? null}
     {@const changes = changesFor(dev.port)}
     <section class="card" class:alarm={d?.gapAlarm}>
@@ -142,6 +227,21 @@
           {a.text}
         </span>
         <span class="spacer"></span>
+        {#if u?.active}
+          <button class="btn small danger" title="Stop the DVR update" onclick={() => api.dvrUpdateCancel(dev.port)}>
+            <i class="codicon codicon-debug-stop"></i> Cancel update
+          </button>
+        {:else if fwFile.path}
+          <button
+            class="btn small"
+            class:secondary={!!latest && fwMatches(d?.snapshot?.fwVersion, latest)}
+            disabled={!canUpdate(dev, u)}
+            title={updateTitle(dev, u)}
+            onclick={() => startUpdate(dev, d)}
+          >
+            <i class="codicon codicon-cloud-download"></i> Update
+          </button>
+        {/if}
         {#if d?.monitoring && !d.once}
           <button
             class="btn small"
@@ -183,8 +283,60 @@
           {d.message}
         </div>
       {/if}
-      {#if dev.state !== 'ready' && !d?.monitoring}
+      {#if dev.state !== 'ready' && !d?.monitoring && !u?.active}
         <div class="message muted">The unit must be at its main menu (Ready) to start.</div>
+      {/if}
+
+      {#if u}
+        {@const bar = updateBar(u)}
+        <div class="update {u.phase}">
+          <div class="update-head">
+            {#if u.active}
+              <i class="codicon codicon-loading codicon-modifier-spin"></i>
+            {:else if u.phase === 'passed'}
+              <i class="codicon codicon-pass"></i>
+            {:else if u.phase === 'failed'}
+              <i class="codicon codicon-error"></i>
+            {:else}
+              <i class="codicon codicon-circle-slash"></i>
+            {/if}
+            <b>DVR update</b>
+            <span class="mono muted">{u.fileName}</span>
+            <span class="spacer"></span>
+            <span class="mono muted" title="Time taken">{elapsed(u)}</span>
+            {#if !u.active}
+              <button class="icon-btn" title="Dismiss" aria-label="Dismiss" onclick={() => api.dvrUpdateDismiss(dev.port)}>
+                <i class="codicon codicon-close"></i>
+              </button>
+            {/if}
+          </div>
+          {#if u.active}
+            <ol class="stages">
+              {#each STAGES as label, i (label)}
+                <li class={stageTone(u, i)}>{label}</li>
+              {/each}
+            </ol>
+          {/if}
+          <div class="update-msg">
+            {#if u.phase === 'failed'}FAIL · {:else if u.phase === 'passed'}PASS · {/if}{u.message}
+          </div>
+          {#if u.active && bar}
+            <div class="bar-row">
+              <div class="bar"><div style="width: {bar.pct.toFixed(1)}%"></div></div>
+              <span class="mono muted">{bar.text}</span>
+            </div>
+          {/if}
+          {#if u.dvrState !== null && u.active}
+            <div class="muted small mono">9 e u · State {u.dvrState}{u.dvrStateText ? `, ${u.dvrStateText}` : ''}</div>
+          {/if}
+          {#if u.startingVersion || u.currentVersion}
+            <div class="muted small">
+              F/W <span class="mono">{u.startingVersion ?? '?'}</span> →
+              <span class="mono fw {fwTone(u.currentVersion)}">{u.currentVersion ?? '?'}</span>
+              {#if u.version}<span>· package {u.version}</span>{/if}
+            </div>
+          {/if}
+        </div>
       {/if}
 
       {#if d?.gapAlarm}
@@ -220,8 +372,22 @@
               <div class="value mono selectable">{snap.mac ?? '—'}</div>
             </div>
             <div class="cell">
-              <div class="label">F/W</div>
-              <div class="value mono selectable">{snap.fwVersion ?? '—'}</div>
+              <div class="label">F/W {#if latest}<span class="muted">· latest {latest}</span>{/if}</div>
+              <div
+                class="value fw {fwTone(snap.fwVersion)}"
+                title={latest
+                  ? fwTone(snap.fwVersion) === 'ok'
+                    ? `Matches ${fwFile.fileName}`
+                    : `Not ${latest} (${fwFile.fileName})`
+                  : 'Choose the DVR firmware file in Setup → DVR update to compare'}
+              >
+                <span class="mono selectable">{snap.fwVersion ?? '—'}</span>
+                {#if fwTone(snap.fwVersion) === 'ok'}
+                  <span class="chip ok">latest</span>
+                {:else if fwTone(snap.fwVersion) === 'bad'}
+                  <span class="chip bad">outdated</span>
+                {/if}
+              </div>
             </div>
             <div class="cell">
               <div class="label">Last server connection</div>
@@ -600,5 +766,108 @@
   }
   .empty-note {
     padding: 20px 0;
+  }
+  .fw.ok .mono {
+    color: var(--pass-fg);
+    font-weight: 600;
+  }
+  .fw.bad .mono {
+    color: var(--fail-fg);
+    font-weight: 600;
+  }
+  .chip.ok {
+    border-color: var(--pass);
+    color: var(--pass-fg);
+  }
+  .chip.bad {
+    border-color: var(--fail);
+    color: var(--fail-fg);
+  }
+  .update {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px;
+    border: 1px solid var(--border-strong);
+    border-left: 3px solid var(--focus);
+    border-radius: 3px;
+    background: var(--bg-hover);
+  }
+  .update.passed {
+    border-left-color: var(--pass);
+  }
+  .update.failed {
+    border-left-color: var(--fail);
+  }
+  .update.cancelled {
+    border-left-color: var(--warn);
+  }
+  .update-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .update-head .spacer {
+    flex: 1;
+  }
+  .update.passed .update-head .codicon-pass,
+  .update.passed .update-msg {
+    color: var(--pass-fg);
+  }
+  .update.failed .update-head .codicon-error,
+  .update.failed .update-msg {
+    color: var(--fail-fg);
+  }
+  .update.cancelled .update-msg {
+    color: var(--warn-fg);
+  }
+  .stages {
+    display: flex;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 11px;
+  }
+  .stages li {
+    flex: 1;
+    padding: 2px 6px;
+    border-radius: 2px;
+    border: 1px solid var(--border-strong);
+    color: var(--fg-muted);
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .stages li.done {
+    border-color: var(--pass);
+    color: var(--pass-fg);
+  }
+  .stages li.now {
+    border-color: var(--focus);
+    color: var(--fg-strong);
+    font-weight: 600;
+  }
+  .bar-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+  }
+  .bar {
+    flex: 1;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--border);
+    overflow: hidden;
+  }
+  .bar > div {
+    height: 100%;
+    background: var(--focus);
+    transition: width 0.3s;
+  }
+  .small {
+    font-size: 12px;
   }
 </style>

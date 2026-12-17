@@ -16,7 +16,9 @@
 //! * `logger`     – ring buffer + file + live log events
 //! * `devlog`     – opt-in diagnostic trace: TX, screen changes, parsing
 //! * `power`      – opt-in bench power supply (Tenma 72-2535/2550) control
+//! * `ioboard`    – bench IO board (USB-OPTO-RLY88) relays, in the Power view
 //! * `dvr`        – opt-in DVR monitor: watches a unit's DVR Commissioning screen
+//! * `dvr_update` – DVR firmware update: package → tracker, then the `9 e u` screen
 //! * `state`      – `AppState`, snapshot, emitters
 //! * `connection` / `run` – connect/probe/disconnect and the run coordinator
 //! * `auto`       – auto stage: per-slot swap detection and staging
@@ -29,7 +31,9 @@ mod connection;
 mod device;
 mod devlog;
 mod dvr;
+mod dvr_update;
 mod events;
+mod ioboard;
 mod logger;
 mod parsing;
 mod power;
@@ -239,10 +243,23 @@ pub fn run() {
             commands::power_refresh,
             commands::power_start_cycle,
             commands::power_stop_cycle,
+            commands::power_interrupt_cycle,
+            commands::power_connect,
+            commands::power_disconnect,
+            commands::io_connect,
+            commands::io_disconnect,
+            commands::io_set_channel,
+            commands::io_all_off,
+            commands::io_refresh,
             commands::dvr_start,
             commands::dvr_stop,
             commands::dvr_capture_once,
             commands::dvr_set_unlocked,
+            commands::pick_dvr_firmware,
+            commands::set_dvr_firmware,
+            commands::dvr_update_start,
+            commands::dvr_update_cancel,
+            commands::dvr_update_dismiss,
             commands::get_dvr_results,
             commands::list_log_files,
             commands::read_log_file,

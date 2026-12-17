@@ -620,7 +620,12 @@ pub(super) const DVR_CAMERAS: [(&str, &str, &str, Option<&str>); 4] = [
     ("Left", "020001FFFE90B10B", "FH8856V2_GC2053,IPC-FH8852V210", Some("FH8856V2_GC2053")),
 ];
 const DVR_EMPTY_SLOTS: [&str; 4] = ["DFC", "Load", "Cam 7", "Cam 8"];
-pub(super) const DVR_FW: &str = "1.0.1_2.18-9";
+/// The DVR's firmware until it is updated (the bench DVR before its update).
+pub(super) const DVR_FW: &str = "1.0.1_2.18-1";
+/// What a DVR package with no readable `Version:` installs.
+pub(super) const DVR_FW_UPDATE: &str = "2.18-9";
+/// Size of the package a simulated unit starts with (the bench `dvr_2.18-9_pkg.deb`).
+pub(super) const DVR_PACKAGE_SIZE: usize = 488_688;
 
 /// One IP camera row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -642,6 +647,8 @@ pub(super) struct DvrSim {
     /// The tracker has read the DVR's type, MAC and F/W.
     pub identified: bool,
     pub connected: bool,
+    /// `F/W Version` (shown once identified).
+    pub fw: String,
     pub mac: String,
     /// Battery code, millivolts, state text.
     pub battery: (u8, u32, &'static str),
@@ -659,6 +666,7 @@ impl DvrSim {
         Self {
             identified: false,
             connected: false,
+            fw: String::new(),
             mac: String::new(),
             battery: (0, 0, "Test"),
             fault: 0,
@@ -707,7 +715,7 @@ pub(super) fn dvr_screen(d: &DvrSim) -> String {
     let (code, mv, state) = d.battery;
     line(&mut s, "Battery", &format!("0x{code:02X} {mv}mV ({state})"));
     line(&mut s, "Fault Code", &format!("{:<5}({})", d.fault, dvr_fault_text(d.fault)));
-    line(&mut s, "F/W Version", if d.identified { DVR_FW } else { "" });
+    line(&mut s, "F/W Version", if d.identified { &d.fw } else { "" });
     line(&mut s, "Analog hub:", d.analog_hub);
     match d.storage {
         Some(size) => s.push_str(&format!("Storage          {size}\r\n")),
@@ -751,7 +759,62 @@ Press shift + camera number to decommission",
     s
 }
 
-/// The screen after `ESC 9 e` (invented: no capture yet).
+/// The screen after `ESC 9 e` (the real one has more entries).
 pub(super) fn device_info_menu() -> String {
-    "\x1b[2J\r\t\t\tDevice Info\r\n\r\n\r\no - DVR Commissioning\r\n\r\nSelect option >".into()
+    "\x1b[2J\r\t\t\tDevice Info\r\n\r\n\r\n\
+     \t\t  n - DVR Info\r\n\
+     \t\t  o - DVR Commissioning\r\n\
+     \t\t  u - DVR Firmware Update\r\n\r\n\r\n Enter option >"
+        .into()
+}
+
+// ---- DVR Firmware Update screen (`ESC 9 e u`) ----------------------------------------------
+
+/// One frame of the DVR Firmware Update screen.
+pub(super) struct DvrUpdateFrame<'a> {
+    /// The DVR's F/W (`None`: the DVR hasn't reported one; no version lines).
+    pub version: Option<&'a str>,
+    pub state: u32,
+    /// Bytes sent to the DVR / package size (states 7 and 8).
+    pub progress: Option<(u64, u64)>,
+    /// Seconds in the current state (`Time (s)`).
+    pub secs: u64,
+}
+
+fn dvr_update_state_text(state: u32) -> &'static str {
+    match state {
+        0 => "no package stored, use the Download screen",
+        1 => "package validating",
+        3 => "package stored. Press [u] to update",
+        5 => "waiting for DVR response",
+        7 | 8 => "sending package",
+        9 => "DVR validating",
+        10 => "Update sent. DVR rebooting. Press [c] to reset screen",
+        _ => "unknown",
+    }
+}
+
+/// Laid out like `docs/example_logs/dodgy-dvr-update-commision`: title, the
+/// two keys, the versions (when the DVR has reported one), retries, state,
+/// and while sending the progress, time and a 50-character bar.
+pub(super) fn dvr_update_screen(f: &DvrUpdateFrame) -> String {
+    let mut s = String::from(
+        "\x1b[2J\t\t DVR Firmware Update\r\n\r\n\
+[c] Cancel in-progress update or return to start\r\n\
+[u] Update DVR with stored package\r\n\r\n",
+    );
+    if let Some(v) = f.version {
+        s.push_str(&format!("Starting Version: [{v}]\r\nCurrent Version : [{v}]\r\n\r\n"));
+    }
+    s.push_str("Retries  : 0, from state: 16, error code: 0\r\n");
+    s.push_str(&format!("State    : {}, {}\r\n", f.state, dvr_update_state_text(f.state)));
+    if let Some((sent, total)) = f.progress {
+        let filled = (sent * 50).checked_div(total).unwrap_or(0) as usize;
+        s.push_str(&format!(
+            "Progress : {sent}/{total}\r\nTime (s) : {}\r\n\r\n[{:<50}]",
+            f.secs,
+            "=".repeat(filled)
+        ));
+    }
+    s
 }

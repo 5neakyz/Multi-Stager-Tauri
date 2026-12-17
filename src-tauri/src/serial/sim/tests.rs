@@ -395,6 +395,7 @@ fn dvr_frame_matches_the_real_capture() {
     let state = profile::DvrSim {
         identified: true,
         connected: true,
+        fw: "1.0.1_2.18-9".into(),
         mac: "BA27EBFFFEB592EF".into(),
         battery: (1, 4021, "Charging"),
         fault: 0,

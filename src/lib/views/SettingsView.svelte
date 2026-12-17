@@ -700,20 +700,6 @@
     <label class="setting check">
       <input
         type="checkbox"
-        checked={s.showMaintenance}
-        onchange={() => api.updateSettings({ showMaintenance: !s.showMaintenance })}
-      />
-      <div>
-        <div class="name">Show Maintenance</div>
-        <div class="desc muted">
-          Shows the Maintenance view in the activity bar. Post-staging maintenance steps still
-          run when it is hidden.
-        </div>
-      </div>
-    </label>
-    <label class="setting check">
-      <input
-        type="checkbox"
         checked={s.showTracker}
         onchange={() => api.updateSettings({ showTracker: !s.showTracker })}
       />
@@ -766,6 +752,21 @@
         <div class="desc muted">
           Keys typed in any terminal are sent to every connected device (original behaviour). Off:
           only the terminal you type in. Devices that are staging never receive typed input.
+        </div>
+      </div>
+    </label>
+    <label class="setting check">
+      <input
+        type="checkbox"
+        checked={s.skipAliveCheck}
+        onchange={() => api.updateSettings({ skipAliveCheck: !s.skipAliveCheck })}
+      />
+      <div>
+        <div class="name">Skip alive check on connect</div>
+        <div class="desc muted">
+          Connect just opens the port and marks it ready, without waiting for a main menu. Use it to
+          open a port with nothing (or something else) attached. Probe still runs the check when
+          you ask for it.
         </div>
       </div>
     </label>

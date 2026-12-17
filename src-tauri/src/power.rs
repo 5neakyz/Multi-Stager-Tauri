@@ -5,12 +5,14 @@
 //! * Set the voltage setpoint (`VSET1:5.00`), read back with `VSET1?`.
 //! * Toggle the output (`OUT1` / `OUT0`); the state is bit 6 of the first
 //!   `STATUS?` byte.
+//! * Connect / Disconnect: Connect checks that the supply answers on the
+//!   chosen port and reserves it for the supply; every operation needs it.
 //! * A power cycle: output ON for N minutes, OFF for M minutes, repeated until
 //!   stopped. Stopping, failing or closing the app always ends with the
-//!   output OFF.
+//!   output OFF. Interrupting ends the cycle and leaves the output as it is.
 //! * A meter ([`start_meter`]) reads the output state, volts (`VOUT1?`) and
-//!   amps (`IOUT1?`) about once a second while the feature is on and a port
-//!   is chosen, so the current draw shows live (also on the DVR Monitor).
+//!   amps (`IOUT1?`) about once a second while the supply is connected, so
+//!   the current draw shows live (also on the DVR Monitor).
 //!
 //! Like the Python tool, every operation opens the port, talks, and closes it
 //! again (9600 8N1), so the port is free between operations. A real port is
@@ -78,6 +80,8 @@ pub struct PowerConfig {
     pub voltage: String,
     pub on_minutes: u32,
     pub off_minutes: u32,
+    /// The IO board's port (see `ioboard`).
+    pub io_port: Option<String>,
 }
 
 impl Default for PowerConfig {
@@ -87,6 +91,7 @@ impl Default for PowerConfig {
             voltage: "5.00".into(),
             on_minutes: 30,
             off_minutes: 10,
+            io_port: None,
         }
     }
 }
@@ -415,6 +420,8 @@ pub enum CyclePhase {
     On,
     Off,
     Stopping,
+    /// Ending the cycle without touching the output.
+    Interrupting,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -456,9 +463,11 @@ impl Reading {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PowerView {
-    /// A one-off operation (set voltage, toggle, read) is in progress.
+    /// A one-off operation (connect, set voltage, toggle, read) is in progress.
     pub busy: bool,
-    /// Port of the last operation.
+    /// Connected: the meter runs and operations are allowed, on `port`.
+    pub connected: bool,
+    /// The connected port (or the one being connected).
     pub port: Option<String>,
     /// Last known output state; `None` until read.
     pub output: Option<bool>,
@@ -477,10 +486,11 @@ impl Default for PowerView {
     fn default() -> Self {
         Self {
             busy: false,
+            connected: false,
             port: None,
             output: None,
             setpoint: None,
-            message: "Ready".into(),
+            message: "Not connected".into(),
             error: false,
             cycle: None,
             reading: None,
@@ -493,6 +503,8 @@ impl Default for PowerView {
 #[derive(Default)]
 struct StopFlag {
     stopped: Mutex<bool>,
+    /// Interrupt: end the cycle without switching the output OFF.
+    keep_output: AtomicBool,
     cv: Condvar,
 }
 
@@ -500,6 +512,15 @@ impl StopFlag {
     fn stop(&self) {
         *self.stopped.lock().unwrap() = true;
         self.cv.notify_all();
+    }
+    /// Stop, leaving the output as it is. A later [`stop`](Self::stop) still
+    /// turns it OFF.
+    fn interrupt(&self) {
+        self.keep_output.store(true, Ordering::Release);
+        self.stop();
+    }
+    fn keeps_output(&self) -> bool {
+        self.keep_output.load(Ordering::Acquire)
     }
     fn is_stopped(&self) -> bool {
         *self.stopped.lock().unwrap()
@@ -565,6 +586,7 @@ impl PowerSupply {
         let Some(flag) = self.stop.lock().unwrap().clone() else {
             return false;
         };
+        flag.keep_output.store(false, Ordering::Release);
         flag.stop();
         self.update(app, |v| {
             if let Some(c) = v.cycle.as_mut() {
@@ -575,6 +597,70 @@ impl PowerSupply {
             v.error = false;
         });
         true
+    }
+
+    /// End a running cycle, leaving the output as it is now.
+    pub fn interrupt_cycle(&self, app: &AppHandle) -> bool {
+        let Some(flag) = self.stop.lock().unwrap().clone() else {
+            return false;
+        };
+        // Already stopping (output going OFF): let that finish.
+        if flag.is_stopped() && !flag.keeps_output() {
+            return true;
+        }
+        flag.interrupt();
+        self.update(app, |v| {
+            if let Some(c) = v.cycle.as_mut() {
+                c.phase = CyclePhase::Interrupting;
+                c.phase_ends_at = None;
+            }
+            v.message = "Interrupting cycle (output left as it is)…".into();
+            v.error = false;
+        });
+        true
+    }
+
+    /// Forget the connection: the meter stops and the port is free.
+    pub fn disconnect(&self, app: &AppHandle) -> Result<(), String> {
+        {
+            let v = self.view.lock().unwrap();
+            if v.cycle.is_some() {
+                return Err("A power cycle is running. Stop or interrupt it first.".into());
+            }
+            if v.busy {
+                return Err("The power supply is busy.".into());
+            }
+            if !v.connected {
+                return Ok(());
+            }
+        }
+        let port = self.view().port.unwrap_or_default();
+        logger::info("power", format!("{port}: disconnected"));
+        self.update(app, |v| {
+            v.connected = false;
+            v.output = None;
+            v.setpoint = None;
+            v.reading = None;
+            v.reading_error = None;
+            v.message = format!("Disconnected from {port}");
+            v.error = false;
+        });
+        Ok(())
+    }
+
+    /// The connected port, if any.
+    pub fn connected_port(&self) -> Option<String> {
+        let v = self.view.lock().unwrap();
+        if v.connected { v.port.clone() } else { None }
+    }
+
+    /// Operations need the supply connected, on the port they name.
+    fn require_connected(&self, port: &str) -> Result<(), String> {
+        match self.connected_port() {
+            Some(p) if p.eq_ignore_ascii_case(port) => Ok(()),
+            Some(p) => Err(format!("The power supply is connected on {p}, not {port}.")),
+            None => Err("Connect to the power supply first.".into()),
+        }
     }
 
     /// App exit: stop a cycle and give it a few seconds to switch the output off.
@@ -606,6 +692,13 @@ fn check_port(app: &AppHandle, port: &str) -> Result<String, String> {
         return Err(format!(
             "{port} is connected as a unit. Disconnect it or choose the power supply's port."
         ));
+    }
+    if st
+        .io
+        .connected_port()
+        .is_some_and(|p| p.eq_ignore_ascii_case(port))
+    {
+        return Err(format!("{port} is connected as the IO board."));
     }
     if port.eq_ignore_ascii_case(SIM_PORT) && !st.settings.lock().unwrap().simulator_enabled {
         return Err("Enable the simulator in Settings → Dev to use the simulated supply.".into());
@@ -659,6 +752,7 @@ fn spawn_op<T: Send + 'static>(
 
 pub fn set_voltage_op(app: AppHandle, port: &str, voltage: &str) -> Result<(), String> {
     let port = check_port(&app, port)?;
+    app.state::<AppState>().power.require_connected(&port)?;
     let cv = parse_voltage(voltage)?;
     let p = port.clone();
     spawn_op(
@@ -676,6 +770,7 @@ pub fn set_voltage_op(app: AppHandle, port: &str, voltage: &str) -> Result<(), S
 
 pub fn toggle_output_op(app: AppHandle, port: &str) -> Result<(), String> {
     let port = check_port(&app, port)?;
+    app.state::<AppState>().power.require_connected(&port)?;
     let p = port.clone();
     let app2 = app.clone();
     spawn_op(
@@ -696,6 +791,7 @@ pub fn toggle_output_op(app: AppHandle, port: &str) -> Result<(), String> {
 /// Read the output state and setpoint (no change to the supply).
 pub fn refresh_op(app: AppHandle, port: &str) -> Result<(), String> {
     let port = check_port(&app, port)?;
+    app.state::<AppState>().power.require_connected(&port)?;
     spawn_op(
         app,
         port.clone(),
@@ -706,6 +802,35 @@ pub fn refresh_op(app: AppHandle, port: &str) -> Result<(), String> {
             v.setpoint = Some(format_voltage(cv));
             v.message = format!(
                 "Output is {}. Setpoint {} V.",
+                on_off(on),
+                format_voltage(cv)
+            );
+        },
+    )
+}
+
+/// Check that the supply answers (output state and setpoint), then mark it
+/// connected so the meter and the other operations can use it.
+pub fn connect_op(app: AppHandle, port: &str) -> Result<(), String> {
+    let port = check_port(&app, port)?;
+    let st = app.state::<AppState>();
+    if let Some(p) = st.power.connected_port() {
+        return Err(format!("The power supply is already connected on {p}."));
+    }
+    let p = port.clone();
+    spawn_op(
+        app,
+        port.clone(),
+        format!("Connecting to {port}…"),
+        |link| Ok((read_output(link)?, read_setpoint(link)?)),
+        move |v, (on, cv)| {
+            logger::info("power", format!("{p}: connected"));
+            v.connected = true;
+            v.output = Some(on);
+            v.setpoint = Some(format_voltage(cv));
+            v.reading_error = None;
+            v.message = format!(
+                "Connected. Output is {}. Setpoint {} V.",
                 on_off(on),
                 format_voltage(cv)
             );
@@ -743,7 +868,7 @@ fn log_output_change(app: &AppHandle, port: &str, on: bool) {
 // ---- meter --------------------------------------------------------------------------------
 
 /// Read the supply about once a second while Settings → Dev → Power supply is
-/// on and a port is chosen. Runs for the life of the app.
+/// on and the supply is connected. Runs for the life of the app.
 pub fn start_meter(app: AppHandle) {
     std::thread::spawn(move || {
         let mut warned: Option<String> = None;
@@ -755,11 +880,8 @@ pub fn start_meter(app: AppHandle) {
             if st.power.meter_stop.load(Ordering::Relaxed) {
                 return;
             }
-            let (enabled, port) = {
-                let s = st.settings.lock().unwrap();
-                (s.power_supply, s.power.port.clone())
-            };
-            let port = match (enabled, port) {
+            let enabled = st.settings.lock().unwrap().power_supply;
+            let port = match (enabled, st.power.connected_port()) {
                 (true, Some(p)) => check_port(&app, &p).ok(),
                 _ => None,
             };
@@ -830,15 +952,16 @@ pub enum CycleEvent {
     Completed,
 }
 
-/// ON for `on`, OFF for `off`, until stopped or an error. Always tries to
-/// leave the output OFF. Returns `(failure, final_off_result)`.
+/// ON for `on`, OFF for `off`, until stopped or an error. Tries to leave the
+/// output OFF, unless the cycle was interrupted (then the output is left as
+/// it is and the final result is `None`). Returns `(failure, final_off_result)`.
 fn cycle_loop(
     opener: &dyn Fn() -> Result<Box<dyn Link>, String>,
     on: Duration,
     off: Duration,
     stop: &StopFlag,
     notify: &mut dyn FnMut(CycleEvent),
-) -> (Option<String>, Result<bool, String>) {
+) -> (Option<String>, Option<Result<bool, String>>) {
     let switch = |want: bool| -> Result<bool, String> {
         let mut link = opener()?;
         set_output(link.as_mut(), want)
@@ -867,7 +990,12 @@ fn cycle_loop(
         }
         notify(CycleEvent::Completed);
     }
-    let last = switch(false);
+    // An error still switches OFF; an interrupt leaves the output alone.
+    let last = if failure.is_none() && stop.keeps_output() {
+        None
+    } else {
+        Some(switch(false))
+    };
     (failure, last)
 }
 
@@ -876,6 +1004,7 @@ pub fn start_cycle(app: AppHandle, port: &str, on_minutes: u32, off_minutes: u32
     validate_minutes("Power ON time", on_minutes)?;
     validate_minutes("Power OFF time", off_minutes)?;
     let st = app.state::<AppState>();
+    st.power.require_connected(&port)?;
     st.power.claim()?;
     let flag = Arc::new(StopFlag::default());
     *st.power.stop.lock().unwrap() = Some(flag.clone());
@@ -936,23 +1065,34 @@ pub fn start_cycle(app: AppHandle, port: &str, on_minutes: u32, off_minutes: u32
         };
         let (failure, last) = cycle_loop(&opener, on, off, &flag, &mut notify);
 
+        let current = st.power.view().output;
         let (message, output, error) = match (&failure, last) {
-            (None, Ok(changed)) => {
+            (None, None) => (
+                match current {
+                    Some(on) => format!("Cycle interrupted. Output left {}.", on_off(on)),
+                    None => "Cycle interrupted. Output left as it was.".to_string(),
+                },
+                current,
+                false,
+            ),
+            // Not reached: a failure always switches OFF.
+            (Some(f), None) => (format!("Cycle failed: {f}"), current, true),
+            (None, Some(Ok(changed))) => {
                 if changed {
                     log_output_change(&app2, &port, false);
                     st.dvr.power_phase(&app2, false, None);
                 }
                 ("Cycle stopped. Output is OFF.".to_string(), Some(false), false)
             }
-            (Some(f), Ok(changed)) => {
+            (Some(f), Some(Ok(changed))) => {
                 if changed {
                     log_output_change(&app2, &port, false);
                     st.dvr.power_phase(&app2, false, None);
                 }
                 (format!("Cycle failed: {f}. Output is OFF."), Some(false), true)
             }
-            (None, Err(e)) => (format!("Failed to turn output off: {e}"), None, true),
-            (Some(f), Err(e)) => (
+            (None, Some(Err(e))) => (format!("Failed to turn output off: {e}"), None, true),
+            (Some(f), Some(Err(e))) => (
                 format!("Cycle failed: {f}. Failed to turn output off: {e}"),
                 None,
                 true,
@@ -1065,11 +1205,31 @@ mod tests {
         );
         stopper.join().unwrap();
         assert!(failure.is_none());
-        assert!(last.is_ok());
+        assert!(matches!(last, Some(Ok(_))));
         assert!(!read_output(link.as_mut()).unwrap(), "output left OFF");
         assert_eq!(events[0], CycleEvent::Phase { on: true, changed: true });
         assert_eq!(events[1], CycleEvent::Phase { on: false, changed: true });
         assert!(events.contains(&CycleEvent::Completed));
+
+        // Interrupt during the ON phase: the output stays ON.
+        let stop = Arc::new(StopFlag::default());
+        let s2 = stop.clone();
+        let interrupter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            s2.interrupt();
+        });
+        let (failure, last) = cycle_loop(
+            &|| open(SIM_PORT),
+            Duration::from_secs(10),
+            Duration::from_secs(10),
+            &stop,
+            &mut |_| {},
+        );
+        interrupter.join().unwrap();
+        assert!(failure.is_none());
+        assert!(last.is_none(), "interrupt doesn't switch");
+        assert!(read_output(link.as_mut()).unwrap(), "output left ON");
+        set_output(link.as_mut(), false).unwrap();
     }
 
     #[test]
@@ -1084,7 +1244,7 @@ mod tests {
             &mut |e| events.push(e),
         );
         assert_eq!(failure.as_deref(), Some("unplugged"));
-        assert!(last.is_err());
+        assert!(matches!(last, Some(Err(_))));
         assert!(events.is_empty());
     }
 

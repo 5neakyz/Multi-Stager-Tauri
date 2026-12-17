@@ -8,6 +8,8 @@
   import { stateLabel } from '$lib/format';
   import DevicePanel from '$lib/components/DevicePanel.svelte';
   import BenchDashboard from '$lib/components/BenchDashboard.svelte';
+  import type { CommandView } from '$lib/types';
+  import { untrack } from 'svelte';
 
   const running = $derived(isRunning());
   const auto = $derived(running && !!app.run?.auto);
@@ -20,6 +22,16 @@
   const devices = $derived(app.devices);
   const ready = $derived(devices.filter((d) => d.state === 'ready'));
   const quick = $derived(app.commands.filter((c) => c.group === 'quick'));
+  const maint = $derived(app.commands.filter((c) => c.group === 'maintenance'));
+  // Commands go to every connected device that is not staging (Rust picks them).
+  const idle = $derived(devices.filter((d) => d.state !== 'staging' && d.state !== 'error'));
+  let maintOpen = $state(false);
+  let maintEl = $state<HTMLElement>();
+  let maintBtn = $state<HTMLButtonElement>();
+  let menuEl = $state<HTMLElement>();
+  // Fixed (window) coordinates of the menu, so it floats over the view like a
+  // menu-bar menu instead of taking part in the toolbar's layout.
+  let menuPos = $state({ top: 0, left: 0 });
   const mode = $derived(app.settings.viewMode);
   const cols = $derived(devices.length <= 1 ? 1 : devices.length <= 4 ? 2 : 3);
   const activePort = $derived(
@@ -64,10 +76,72 @@
     api.disconnect();
   }
 
+  async function sendMaint(c: CommandView) {
+    maintOpen = false;
+    if (c.destructive) {
+      const ok = await confirm({
+        title: `${c.label} on ${idle.length} device(s)?`,
+        message: `Sends ${c.keys} to: ${idle.map((d) => d.port).join(', ')}`,
+        detail: c.description,
+        confirmLabel: c.label,
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    api.runCommand(c.id);
+  }
+
+  function toggleMaint() {
+    if (maintOpen) return closeMaint();
+    const r = maintBtn!.getBoundingClientRect();
+    menuPos = { top: r.bottom + 2, left: r.left };
+    maintOpen = true;
+  }
+  function closeMaint(refocus = false) {
+    maintOpen = false;
+    if (refocus) maintBtn?.focus();
+  }
+
+  // Once shown: keep the menu inside the window and focus its first item.
+  $effect(() => {
+    if (!maintOpen || !menuEl) return;
+    const m = menuEl.getBoundingClientRect();
+    const maxLeft = window.innerWidth - m.width - 4;
+    const left = untrack(() => menuPos.left);
+    if (left > maxLeft) menuPos = { ...untrack(() => menuPos), left: Math.max(4, maxLeft) };
+    menuEl.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+  });
+
+  function onMenuKey(e: KeyboardEvent) {
+    const items = [...menuEl!.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    const go = (n: number) => items[(n + items.length) % items.length]?.focus();
+    if (e.key === 'ArrowDown') go(i + 1);
+    else if (e.key === 'ArrowUp') go(i - 1);
+    else if (e.key === 'Home') go(0);
+    else if (e.key === 'End') go(items.length - 1);
+    else if (e.key === 'Escape') closeMaint(true);
+    else if (e.key === 'Tab') closeMaint();
+    else return;
+    if (e.key !== 'Tab') e.preventDefault();
+  }
+
+  // Close the maintenance menu on a click outside it, or when the window
+  // resizes or loses focus (its fixed position would be stale).
+  function onWindowPointer(e: PointerEvent) {
+    if (maintOpen && maintEl && !maintEl.contains(e.target as Node)) closeMaint();
+  }
+
   const selectDevice = (port: string) => {
     if (port !== app.settings.activeDevice) api.updateSettings({ activeDevice: port });
   };
 </script>
+
+<svelte:window
+  onpointerdown={onWindowPointer}
+  onresize={() => closeMaint()}
+  onblur={() => closeMaint()}
+/>
 
 <div class="view-title">
   <span>Devices</span>
@@ -153,6 +227,57 @@
         onclick={() => api.runCommand(c.id)}>{c.label}</button
       >
     {/each}
+    {#if maint.length}
+      <div class="menu-wrap" bind:this={maintEl}>
+        <button
+          bind:this={maintBtn}
+          class="menu-title"
+          class:open={maintOpen}
+          title="Device maintenance commands — sent to all idle devices"
+          aria-haspopup="menu"
+          aria-expanded={maintOpen}
+          disabled={!idle.length}
+          onclick={toggleMaint}
+          onkeydown={(e) => {
+            if (e.key === 'ArrowDown' && !maintOpen) {
+              e.preventDefault();
+              toggleMaint();
+            }
+          }}
+        >
+          Maintenance
+          <i class="codicon codicon-chevron-down"></i>
+        </button>
+        {#if maintOpen && idle.length}
+          <div
+            bind:this={menuEl}
+            class="menu"
+            role="menu"
+            tabindex="-1"
+            aria-label="Maintenance"
+            style="top: {menuPos.top}px; left: {menuPos.left}px"
+            onkeydown={onMenuKey}
+          >
+            {#each maint as c (c.id)}
+              <button
+                class="menu-item"
+                role="menuitem"
+                tabindex="-1"
+                title={c.description}
+                onmouseenter={(e) => e.currentTarget.focus({ preventScroll: true })}
+                onclick={() => sendMaint(c)}
+              >
+                <span class="check">
+                  {#if c.destructive}<i class="codicon codicon-warning"></i>{/if}
+                </span>
+                <span class="label">{c.label}{c.destructive ? '…' : ''}</span>
+                <span class="keys">{c.keys}</span>
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    {/if}
     <span class="divider"></span>
     <button
       class="icon-btn"
@@ -279,6 +404,93 @@
     height: 18px;
     background: var(--border-strong);
     margin: 0 4px;
+  }
+  .menu-wrap {
+    position: relative;
+  }
+  /* Menu title, coloured like the screen buttons (.btn.secondary). */
+  .menu-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: 2px;
+    background: var(--btn2-bg);
+    color: var(--btn2-fg);
+    font-size: 12px;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .menu-title .codicon {
+    font-size: 12px;
+    opacity: 0.7;
+  }
+  .menu-title:hover:not(:disabled),
+  .menu-title.open {
+    background: var(--btn2-bg-hover);
+  }
+  .menu-title:focus-visible {
+    outline: 1px solid var(--focus);
+  }
+  .menu-title:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  /* Floats over the window (fixed), so opening it never moves anything. */
+  .menu {
+    position: fixed;
+    z-index: 1000;
+    min-width: 240px;
+    padding: 4px 0;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    border-radius: 5px;
+    box-shadow: var(--shadow);
+    display: flex;
+    flex-direction: column;
+    outline: none;
+  }
+  .menu-item {
+    display: grid;
+    grid-template-columns: 20px 1fr auto;
+    align-items: center;
+    gap: 0 8px;
+    height: 26px;
+    margin: 0 4px;
+    padding: 0 10px 0 4px;
+    border: none;
+    border-radius: 3px;
+    background: transparent;
+    color: var(--fg);
+    font-size: 13px;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .menu-item:hover,
+  .menu-item:focus {
+    background: var(--btn2-bg-hover);
+    color: var(--btn2-fg);
+    outline: none;
+  }
+  .menu-item .check {
+    display: flex;
+    justify-content: center;
+    color: var(--warn);
+    font-size: 12px;
+  }
+  .menu-item:hover .check,
+  .menu-item:focus .check {
+    color: inherit;
+  }
+  .menu-item .keys {
+    padding-left: 24px;
+    font-family: var(--term-font);
+    font-size: 12px;
+    opacity: 0.7;
   }
   .banner {
     display: flex;

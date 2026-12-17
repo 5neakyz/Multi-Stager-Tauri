@@ -162,8 +162,6 @@ export interface Settings {
   recordsDir: string | null;
   /** Custom log folder; null = shared default (ProgramData). */
   logDir: string | null;
-  /** Show the Maintenance view in the activity bar. */
-  showMaintenance: boolean;
   /** Show the Logs view in the activity bar. */
   showLogs: boolean;
   /** Show the Tracker view in the activity bar. */
@@ -174,12 +172,16 @@ export interface Settings {
   powerSupply: boolean;
   /** Show the DVR Monitor view. */
   dvrMonitor: boolean;
+  /** Setup → DVR update: the DVR firmware package (.deb). Not part of staging. */
+  dvrFirmware: string | null;
   /** Last values used in the Power Supply view. */
   power: PowerConfig;
   /** Show the Auto button in the Devices toolbar. */
   autoStage: boolean;
   /** Auto stage: check in on a slot after this many seconds of silence (2–60). */
   autoSilenceSecs: number;
+  /** Connect opens ports and marks them Ready without the alive check. */
+  skipAliveCheck: boolean;
   nextCustomId: number;
 }
 
@@ -189,9 +191,24 @@ export interface PowerConfig {
   voltage: string;
   onMinutes: number;
   offMinutes: number;
+  /** The IO board's port (last connected). */
+  ioPort: string | null;
 }
 
-export type CyclePhase = 'starting' | 'on' | 'off' | 'stopping';
+/** Bench IO board, a USB-OPTO-RLY88 (`state://io`). */
+export interface IoView {
+  connected: boolean;
+  /** Port while connected (or of the last attempt). */
+  port: string | null;
+  /** Board software version, while connected. */
+  version: number | null;
+  /** Channels 1–8; empty until read. */
+  channels: boolean[];
+  message: string;
+  error: boolean;
+}
+
+export type CyclePhase = 'starting' | 'on' | 'off' | 'stopping' | 'interrupting';
 
 export interface CycleView {
   phase: CyclePhase;
@@ -206,6 +223,8 @@ export interface CycleView {
 /** Bench power supply state (`state://power`). */
 export interface PowerView {
   busy: boolean;
+  /** Connected: the meter runs and operations are allowed, on `port`. */
+  connected: boolean;
   port: string | null;
   /** Last known output state; null until read. */
   output: boolean | null;
@@ -240,7 +259,6 @@ export type SettingsPatch = Partial<
     | 'afterRunScreen'
     | 'simulatorEnabled'
     | 'simulatorSpeed'
-    | 'showMaintenance'
     | 'showLogs'
     | 'showTracker'
     | 'devLog'
@@ -248,6 +266,7 @@ export type SettingsPatch = Partial<
     | 'dvrMonitor'
     | 'autoStage'
     | 'autoSilenceSecs'
+    | 'skipAliveCheck'
   >
 > & { activeDevice?: string };
 
@@ -422,8 +441,11 @@ export interface AppSnapshot {
   devLogs: DevLogEntry[];
   commands: CommandView[];
   power: PowerView;
+  io: IoView;
   dvr: DvrView[];
   dvrChanges: DvrChange[];
+  dvrFirmware: DvrFirmwareView;
+  dvrUpdates: DvrUpdateView[];
   backup: BackupStatus;
 }
 
@@ -540,4 +562,47 @@ export interface TerminalChunk {
   port: string;
   offset: number;
   data: string; // base64
+}
+
+/** Setup → DVR update: the chosen package (`state://dvr-firmware`). */
+export interface DvrFirmwareView {
+  path: string | null;
+  fileName: string | null;
+  fileSize: number | null;
+  fileExists: boolean;
+  /** Package version (`2.18-9`), from the file name or the package. */
+  version: string | null;
+}
+
+export type DvrUpdatePhase =
+  | 'pushing'
+  | 'storing'
+  | 'connecting'
+  | 'opening'
+  | 'updating'
+  | 'rebooting'
+  | 'passed'
+  | 'failed'
+  | 'cancelled';
+
+/** One port's DVR firmware update (`state://dvr-update`). */
+export interface DvrUpdateView {
+  port: string;
+  active: boolean;
+  phase: DvrUpdatePhase;
+  message: string;
+  fileName: string;
+  version: string | null;
+  /** Package bytes acknowledged by the tracker / package size. */
+  sent: number;
+  total: number;
+  /** The update screen's State number and text (ESC 9 e u). */
+  dvrState: number | null;
+  dvrStateText: string | null;
+  /** Tracker → DVR: bytes sent / package size. */
+  dvrProgress: [number, number] | null;
+  startingVersion: string | null;
+  currentVersion: string | null;
+  startedAt: number;
+  finishedAt: number | null;
 }

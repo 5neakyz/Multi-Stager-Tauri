@@ -6,7 +6,7 @@
   // and comes back as state://settings or state://steps. The only local state
   // is the in-progress drag, which is momentary by nature.
   import { api } from '$lib/api';
-  import { app, isRunning } from '$lib/state/app.svelte';
+  import { app, isDvrUpdating, isRunning } from '$lib/state/app.svelte';
   import { confirm } from '$lib/state/ui.svelte';
   import { bytes, stateLabel } from '$lib/format';
   import type { AfterRunScreen, CommandId, Step, StepView } from '$lib/types';
@@ -150,6 +150,10 @@
     { value: 'none', label: 'Nothing — leave units as they are' },
   ];
 
+  // ---- DVR update (not part of staging) ---------------------------------------------
+  const dvrFw = $derived(app.dvrFirmware);
+  const dvrBusy = $derived(isDvrUpdating());
+
   const enabledCount = $derived(app.steps.filter((s) => s.enabled).length);
   const willErase = $derived(
     app.settings.eraseBeforeFirmOrPers &&
@@ -220,7 +224,7 @@
     <div class="actions">
       <button
         class="btn"
-        disabled={running || app.connecting || selected.size === 0}
+        disabled={running || dvrBusy || app.connecting || selected.size === 0}
         onclick={() => api.connect()}
       >
         {#if app.connecting}
@@ -232,7 +236,7 @@
       </button>
       <button
         class="btn secondary"
-        disabled={running || app.connecting || app.devices.length === 0}
+        disabled={running || dvrBusy || app.connecting || app.devices.length === 0}
         onclick={() => api.disconnect()}
       >
         <i class="codicon codicon-debug-disconnect"></i> Disconnect all
@@ -444,6 +448,76 @@
       {#if app.settings.afterRunScreen === 'none'}
         <div class="muted small">
           Tracker rows are written the next time a unit shows its IMEI (e.g. Status screen).
+        </div>
+      {/if}
+    </div>
+
+    <!-- DVR update: one file, never pushed by a run. The DVR Monitor compares
+         every DVR with it and its Update button installs it. -->
+    <div class="dvr-update">
+      <div class="group-title">
+        <span>DVR update</span>
+        <span class="badge">not part of staging</span>
+      </div>
+      <p class="hint muted">
+        The latest DVR firmware package. The DVR Monitor shows each DVR's firmware green when it
+        matches this version and red when it doesn't; its Update button installs it.
+      </p>
+      <div class="step dvr-step" class:disabled={!dvrFw.path}>
+        <i class="codicon codicon-device-camera-video dim"></i>
+        <div class="main">
+          <span class="label">DVR firmware</span>
+          <div class="fileinfo">
+            {#if dvrFw.path}
+              <span class="file mono" class:missing={!dvrFw.fileExists} title={dvrFw.path}>
+                {dvrFw.fileName}
+              </span>
+              {#if dvrFw.fileExists}
+                <span class="muted size">{bytes(dvrFw.fileSize)}</span>
+              {:else}
+                <span class="v-fail size"><i class="codicon codicon-warning"></i> not found</span>
+              {/if}
+            {:else}
+              <span class="dim">No file selected</span>
+            {/if}
+          </div>
+          {#if dvrFw.path}
+            <div class="detail muted">
+              {#if dvrFw.version}
+                Latest version {dvrFw.version}
+              {:else}
+                <span class="v-warn">No version in the file name or package: DVRs can't be compared</span>
+              {/if}
+            </div>
+          {/if}
+        </div>
+        <div class="step-actions">
+          <button
+            class="btn secondary small"
+            disabled={dvrBusy}
+            title={dvrBusy ? 'A DVR update is running' : 'Select the DVR firmware package (.deb)'}
+            onclick={() => api.pickDvrFirmware()}
+          >
+            <i class="codicon codicon-folder-opened"></i> Browse…
+          </button>
+          <button
+            class="icon-btn"
+            class:slot-hidden={!dvrFw.path}
+            title="Clear file"
+            aria-label="Clear DVR firmware file"
+            aria-hidden={!dvrFw.path}
+            tabindex={dvrFw.path ? 0 : -1}
+            disabled={dvrBusy || !dvrFw.path}
+            onclick={() => api.setDvrFirmware(null)}
+          >
+            <i class="codicon codicon-close"></i>
+          </button>
+        </div>
+      </div>
+      {#if !app.settings.dvrMonitor}
+        <div class="muted small">
+          <i class="codicon codicon-info"></i> Turn on the DVR monitor in Settings → Dev to compare
+          and update DVRs.
         </div>
       {/if}
     </div>
@@ -706,5 +780,22 @@
   .empty.small {
     height: auto;
     padding: 30px 20px;
+  }
+  .dvr-update {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border-top: 1px solid var(--border);
+  }
+  .dvr-update .hint {
+    margin: 0;
+  }
+  /* Same row as a staging step, without grip / number / include box. */
+  .step.dvr-step {
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+    padding: 6px 10px;
+    border: 1px solid var(--border);
+    border-radius: 3px;
   }
 </style>

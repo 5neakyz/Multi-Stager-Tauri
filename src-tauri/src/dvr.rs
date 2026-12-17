@@ -1045,6 +1045,13 @@ impl DvrMonitor {
         self.inner.lock().unwrap().ports.get(port).and_then(|p| p.last_at)
     }
 
+    /// The last DVR frame seen on `port` (monitored or not) and when it came.
+    pub fn latest(&self, port: &str) -> Option<(DvrSnapshot, Instant)> {
+        let inner = self.inner.lock().unwrap();
+        let p = inner.ports.get(port)?;
+        Some((p.last.clone()?, p.last_at?))
+    }
+
     fn imei(&self, port: &str) -> Option<String> {
         self.inner.lock().unwrap().ports.get(port).and_then(|p| p.imei.clone())
     }

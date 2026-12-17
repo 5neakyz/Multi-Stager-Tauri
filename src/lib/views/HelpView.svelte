@@ -169,7 +169,7 @@
       gap lines. The ticking <i>Last Server Connection</i> counter alone is not a change.
     </li>
     <li>
-      With the power supply enabled and its port chosen, the bench power line shows the live
+      With the power supply enabled and connected, the bench power line shows the live
       voltage and current draw.
     </li>
     <li>
@@ -197,7 +197,45 @@
       (identified ~33 s after power-on, connected ~36 s, cameras identified one by one, all OK by
       ~100 s). Each simulated unit has a <b>DVR storage</b> option (1000GB, 4000GB reported about
       107 s after connecting, or not reported). Switching the simulated supply
-      (<code>SIMPSU</code>) OFF silences the simulated units; ON boots them.
+      (<code>SIMPSU</code>) OFF silences the simulated units; ON boots them. Simulated DVRs start
+      on F/W <code>1.0.1_2.18-1</code> with a <code>2.18-9</code> package already stored, so
+      <code>ESC 9 e u</code> shows "package stored" straight away; an update installs the pushed
+      package's version.
+    </li>
+  </ul>
+
+  <h2>DVR firmware update</h2>
+  <p>
+    Choose the latest DVR firmware package (<code>.deb</code>) in <b>Setup → DVR update</b>, at the
+    bottom of the staging steps. It is never pushed by a run. Its version comes from the file name
+    (<code>dvr_2.18-9_pkg.deb</code> → <code>2.18-9</code>), or else from the package itself.
+  </p>
+  <ul>
+    <li>
+      On the <b>DVR Monitor</b>, each DVR's <b>F/W</b> is <span class="v-pass">green</span> with
+      <b>latest</b> when it matches that version (<code>1.0.1_2.18-9</code> matches
+      <code>2.18-9</code>) and <span class="v-fail">red</span> with <b>outdated</b> when it doesn't.
+    </li>
+    <li>
+      <b>Update</b> on a ready unit's card (after a confirmation) pushes the package to the tracker
+      the same way staging pushes a file (the tracker restarts), waits for the DVR to show
+      <b>Connected</b>, then opens the tracker's <b>DVR Firmware Update</b> screen
+      (<code>ESC 9 e u</code>): it presses <code>u</code> once the package is stored, follows the
+      transfer to the DVR, and presses <code>c</code> at "Update sent. DVR rebooting". Finally it
+      watches the DVR Commissioning screen until the DVR reports the new version (it took about 90 s
+      on the bench). The card shows each stage, the transfer progress and the result. It takes
+      about 4 minutes.
+    </li>
+    <li>
+      It fails, pressing <code>c</code> to cancel the update on the tracker, if the DVR doesn't
+      connect within 3 minutes, stays at "waiting for DVR response" for 90 s, the transfer to the
+      DVR stalls for 60 s, or the DVR doesn't report the new version within 5 minutes.
+      <b>Cancel update</b> stops it the same way.
+    </li>
+    <li>
+      While it runs, the unit receives no typed keys or toolbar commands, and runs and auto stage
+      can't start. A monitored unit's monitor stops for the update and starts again afterwards.
+      Each step is written to the app log.
     </li>
   </ul>
 
@@ -245,7 +283,7 @@
       <tr><td>Server</td><td><span class="v-pass">Connected</span> / <span class="v-fail">Not Connected</span></td></tr>
       <tr><td>GPRS</td><td><span class="v-pass">Connected</span> / <span class="v-warn">Trying</span> / <span class="v-neutral">other</span></td></tr>
       <tr><td>GPS</td><td><span class="v-pass">TRUE</span> / <span class="v-fail">FALSE</span></td></tr>
-      <tr><td>BT name</td><td><span class="v-pass">last 6 digits match the IMEI's last 6</span> / <span class="v-fail">mismatch</span> — fix with Maintenance → Reset Bluetooth Name</td></tr>
+      <tr><td>BT name</td><td><span class="v-pass">last 6 digits match the IMEI's last 6</span> / <span class="v-fail">mismatch</span> — fix with Devices → Maintenance → Reset Bluetooth Name</td></tr>
     </tbody>
   </table>
   <p class="muted">

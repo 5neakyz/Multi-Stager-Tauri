@@ -20,16 +20,18 @@ use crate::device::manager::DeviceManager;
 use crate::device::{DeviceEvents, DeviceView};
 use crate::devlog::{self, DevLogEntry, DevLogStatus};
 use crate::dvr::{DvrChange, DvrMonitor, DvrView};
+use crate::dvr_update::{DvrUpdateView, DvrUpdater};
 use crate::events::{self, TerminalChunk};
 use crate::logger::{self, LogEntry};
 use crate::parsing::dvr::DvrSnapshot;
 use crate::parsing::fields::ScreenFields;
 use crate::parsing::verdicts::Expectations;
 use crate::parsing::{firmware, personality};
+use crate::ioboard::{IoBoard, IoView};
 use crate::power::{PowerSupply, PowerView};
 use crate::protocol::commands::{self, CommandView};
 use crate::serial::ports::PortInfo;
-use crate::settings::{Settings, StepKind, StepView, step_views};
+use crate::settings::{DvrFirmwareView, Settings, StepKind, StepView, dvr_firmware_view, step_views};
 use crate::staging::progress::{RunTracker, RunView};
 use crate::tracker::{self, Tracker, TrackerRow};
 
@@ -62,8 +64,12 @@ pub struct AppState {
     expectations: Mutex<Expectations>,
     /// Bench power supply (Settings → Dev → Power supply).
     pub power: PowerSupply,
+    /// Bench IO board relays (Power view).
+    pub io: IoBoard,
     /// DVR monitor (Settings → Dev → DVR monitor).
     pub dvr: DvrMonitor,
+    /// DVR firmware updates (DVR Monitor → Update).
+    pub dvr_update: DvrUpdater,
     /// Records backup to a network folder (Settings → Files → Backups).
     pub backup: Backup,
 }
@@ -98,8 +104,12 @@ pub struct AppSnapshot {
     pub dev_logs: Vec<DevLogEntry>,
     pub commands: Vec<CommandView>,
     pub power: PowerView,
+    pub io: IoView,
     pub dvr: Vec<DvrView>,
     pub dvr_changes: Vec<DvrChange>,
+    /// Setup → DVR update: the package and its version.
+    pub dvr_firmware: DvrFirmwareView,
+    pub dvr_updates: Vec<DvrUpdateView>,
     pub backup: BackupStatus,
 }
 
@@ -184,7 +194,9 @@ impl AppState {
             last_tracked: Mutex::new(HashMap::new()),
             expectations: Mutex::new(Expectations::default()),
             power: PowerSupply::default(),
+            io: IoBoard::default(),
             dvr: DvrMonitor::default(),
+            dvr_update: DvrUpdater::default(),
             backup: Backup::default(),
         };
         s.recompute_expectations();
@@ -200,6 +212,7 @@ impl AppState {
             tracker_path: self.tracker.path().to_string_lossy().into_owned(),
             records_dir: self.records_dir().to_string_lossy().into_owned(),
             steps: step_views(&settings.steps),
+            dvr_firmware: dvr_firmware_view(settings.dvr_firmware.as_deref()),
             settings,
             ports: self.ports.lock().unwrap().clone(),
             devices: self.device_views(),
@@ -211,8 +224,10 @@ impl AppState {
             dev_logs: devlog::recent(),
             commands: commands::list(),
             power: self.power.view(),
+            io: self.io.view(),
             dvr: self.dvr.views(),
             dvr_changes: self.dvr.changes(),
+            dvr_updates: self.dvr_update.views(),
             backup: self.backup.status(self),
         }
     }
@@ -234,6 +249,9 @@ impl AppState {
         }
         let _ = self.app.emit(events::SETTINGS, &settings);
         let _ = self.app.emit(events::STEPS, step_views(&settings.steps));
+        let _ = self
+            .app
+            .emit(events::DVR_FIRMWARE, dvr_firmware_view(settings.dvr_firmware.as_deref()));
         self.recompute_expectations();
         Ok(result)
     }
@@ -532,8 +550,11 @@ impl AppState {
         self.backup.shutdown();
         // Leave units at the main menu, not on the live DVR screen.
         self.dvr.shutdown(&self.app);
+        self.dvr_update.shutdown();
         // Leave the bench supply OFF if a power cycle was running.
         self.power.shutdown(&self.app);
+        // Close the IO board's port (its relays keep their state).
+        self.io.shutdown();
         if let Some(session) = self.auto.lock().unwrap().as_ref() {
             session.abort();
         }

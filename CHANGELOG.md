@@ -11,6 +11,60 @@ turns them into a dated release section. This file is also shown in the app
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-17
+
+### Added
+- **DVR firmware update.** Choose the latest DVR firmware package (`.deb`) in
+  the new **DVR update** section at the bottom of Setup's staging steps. It is
+  never pushed by a run. The DVR Monitor then shows each DVR's F/W in green
+  ("latest") when it matches that version and in red ("outdated") when it
+  doesn't. The new **Update** button on a card pushes the package to the
+  tracker, waits for the DVR to connect, starts the update on the tracker's DVR
+  Firmware Update screen (`ESC 9 e u`), follows the transfer to the DVR, and
+  waits for the DVR to report the new version after it reboots. The card shows
+  each stage, the progress and the result. If the DVR doesn't respond, the
+  transfer stalls, or the new version never appears, the update fails with the
+  reason and is cancelled on the tracker. **Cancel update** stops it the same
+  way. Simulated units support it too: they start with a package stored, so
+  their `ESC 9 e u` screen shows "package stored" straight away.
+- **Skip alive check on connect** (Settings → Devices). When ticked, Connect
+  just opens the selected ports and marks them ready, without waiting for a
+  unit's main menu, so you can open a port with nothing (or something other
+  than a unit) attached. Probe still runs the alive check when you press it.
+- **IO board controls** in the Power tab, for the test jig's USB-OPTO-RLY88
+  relay board. Choose its COM port and press Connect (the app checks that the
+  board answers, then shows "Connected and present"). Click Ch1–Ch8 to switch
+  each relay on or off, or press All off. Every switch is read back from the
+  board, so the buttons show the relays' real state. Disconnect closes the port
+  and leaves the relays as they are. While the simulator is on, `SIMIO` is a
+  simulated board you can try without hardware.
+- **Connect / Disconnect for the power supply** in the Power tab. Choose the
+  supply's port and press Connect: the app checks that the supply answers and
+  shows its output state and setpoint. Set voltage, the output switch, Read
+  status and the power cycle need the supply connected. Disconnect frees the
+  port; it isn't available while a cycle is running.
+- **Interrupt** for a running power cycle. It ends the cycle straight away and
+  leaves the output as it is (ON or OFF), unlike **Stop**, which ends the cycle
+  with the output switched OFF. While an interrupt is finishing you can still
+  press Stop to switch the output OFF.
+
+### Changed
+- **Maintenance commands moved to the Devices tab.** A **Maintenance** drop-down
+  next to the screen buttons lists every device maintenance command (Reset
+  Bluetooth Name, erase reports, and the rest). They go to every connected
+  device that isn't staging, and destructive ones still ask for confirmation
+  first. It opens like a menu-bar menu, floating over the view without moving
+  anything, and works with the arrow keys, Enter and Esc. It is greyed out
+  while no device is idle.
+- The power supply's live voltage and current (Power tab and DVR Monitor) are
+  read only while the supply is connected, instead of whenever a port is
+  chosen. The supply starts disconnected each time the app opens.
+
+### Removed
+- The **Maintenance** view and its **Show Maintenance** setting. Its commands
+  are in the Devices tab's Maintenance drop-down, and its screen buttons were
+  already in the Devices toolbar.
+
 ## [1.7.0] - 2026-12-16
 
 ### Added

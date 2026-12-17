@@ -18,6 +18,7 @@ use crate::device::DeviceState;
 use crate::devlog;
 use crate::dvr::{self, DvrView};
 use crate::events;
+use crate::ioboard;
 use crate::logger;
 use crate::power::{self, PowerConfig};
 use crate::protocol::commands::{self as cmd_table, CommandId};
@@ -341,9 +342,9 @@ pub struct SettingsPatch {
     pub auto_stage: Option<bool>,
     pub auto_silence_secs: Option<u32>,
     pub dvr_monitor: Option<bool>,
-    pub show_maintenance: Option<bool>,
     pub show_logs: Option<bool>,
     pub show_tracker: Option<bool>,
+    pub skip_alive_check: Option<bool>,
 }
 
 #[tauri::command]
@@ -359,6 +360,8 @@ pub fn update_settings(st: State<'_, AppState>, patch: SettingsPatch) -> Res<()>
     // Hiding the Power Supply view stops a running cycle (output goes OFF).
     if patch.power_supply == Some(false) {
         st.power.stop_cycle(&st.app);
+        let _ = st.power.disconnect(&st.app);
+        st.io.disconnect(&st.app);
     }
     // Hiding the DVR Monitor view stops all monitoring (units go back to the menu).
     if patch.dvr_monitor == Some(false) {
@@ -377,12 +380,6 @@ pub fn update_settings(st: State<'_, AppState>, patch: SettingsPatch) -> Res<()>
                 crate::settings::AUTO_SILENCE_MIN,
                 crate::settings::AUTO_SILENCE_MAX,
             );
-        }
-        if let Some(v) = patch.show_maintenance {
-            s.show_maintenance = v;
-            if !v && s.active_view == "maintenance" {
-                s.active_view = "settings".into();
-            }
         }
         if let Some(v) = patch.show_logs {
             s.show_logs = v;
@@ -429,6 +426,9 @@ pub fn update_settings(st: State<'_, AppState>, patch: SettingsPatch) -> Res<()>
         }
         if let Some(v) = patch.broadcast {
             s.broadcast = v
+        }
+        if let Some(v) = patch.skip_alive_check {
+            s.skip_alive_check = v
         }
         if let Some(v) = patch.erase_before_firm_or_pers {
             s.erase_before_firm_or_pers = v
@@ -810,6 +810,7 @@ pub fn set_power_config(st: State<'_, AppState>, config: PowerConfig) -> Res<()>
             on_minutes: config.on_minutes.clamp(1, power::MAX_MINUTES),
             off_minutes: config.off_minutes.clamp(1, power::MAX_MINUTES),
             voltage: config.voltage.trim().to_string(),
+            io_port: config.io_port.filter(|p| !p.trim().is_empty()),
         }
     })
 }
@@ -867,6 +868,61 @@ pub fn power_stop_cycle(app: AppHandle) -> Res<()> {
     Ok(())
 }
 
+#[tauri::command]
+pub fn power_interrupt_cycle(app: AppHandle) -> Res<()> {
+    let st = app.state::<AppState>();
+    if !st.power.interrupt_cycle(&app) {
+        return Err("No power cycle is running.".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn power_connect(app: AppHandle, port: String) -> Res<()> {
+    let st = app.state::<AppState>();
+    ensure_power_enabled(&st)?;
+    power::connect_op(app.clone(), &port)?;
+    remember_power(&st, |c| c.port = Some(port.trim().to_string()))
+}
+
+#[tauri::command]
+pub fn power_disconnect(app: AppHandle) -> Res<()> {
+    app.state::<AppState>().power.disconnect(&app)
+}
+
+// ---- bench IO board (Power view) ---------------------------------------------------------
+//
+// Quick single-byte exchanges, so these run inline; the state follows in `state://io`.
+
+#[tauri::command]
+pub fn io_connect(app: AppHandle, port: String) -> Res<()> {
+    let st = app.state::<AppState>();
+    ensure_power_enabled(&st)?;
+    remember_power(&st, |c| c.io_port = Some(port.trim().to_string()))?;
+    ioboard::connect(&app, &port)
+}
+
+#[tauri::command]
+pub fn io_disconnect(app: AppHandle) -> Res<()> {
+    app.state::<AppState>().io.disconnect(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn io_set_channel(app: AppHandle, channel: u8, on: bool) -> Res<()> {
+    ioboard::set_channel(&app, channel, on)
+}
+
+#[tauri::command]
+pub fn io_all_off(app: AppHandle) -> Res<()> {
+    ioboard::switch_all_off(&app)
+}
+
+#[tauri::command]
+pub fn io_refresh(app: AppHandle) -> Res<()> {
+    ioboard::refresh(&app)
+}
+
 // ---- DVR monitor (Settings → Dev → Enable DVR monitor) ------------------------------------
 //
 // Results arrive in `state://dvr` and `dvr://change`.
@@ -918,6 +974,84 @@ pub fn get_dvr(st: State<'_, AppState>) -> Vec<DvrView> {
 #[tauri::command]
 pub fn clear_dvr(app: AppHandle, port: Option<String>) -> Res<()> {
     app.state::<AppState>().dvr.clear(&app, port.as_deref());
+    Ok(())
+}
+
+// ---- DVR firmware update (Setup → DVR update, DVR Monitor → Update) -------------------
+//
+// Progress arrives in `state://dvr-update`; the chosen file in `state://dvr-firmware`.
+
+fn ensure_no_dvr_update(st: &AppState) -> Res<()> {
+    if st.dvr_update.any_active() {
+        Err("The DVR firmware file can't change during a DVR update.".into())
+    } else {
+        Ok(())
+    }
+}
+
+/// Set (or clear, with `null`) the DVR firmware package.
+#[tauri::command]
+pub fn set_dvr_firmware(st: State<'_, AppState>, path: Option<String>) -> Res<()> {
+    ensure_no_dvr_update(&st)?;
+    st.with_settings(|s| {
+        s.dvr_firmware = path.filter(|p| !p.trim().is_empty());
+        Ok(())
+    })
+}
+
+/// Native file picker for the DVR firmware package.
+#[tauri::command]
+pub fn pick_dvr_firmware(app: AppHandle) -> Res<()> {
+    let st = app.state::<AppState>();
+    ensure_no_dvr_update(&st)?;
+    let current = st.settings.lock().unwrap().dvr_firmware.clone();
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_title("Select the DVR firmware package")
+        .add_filter("DVR firmware package", &["deb"])
+        .add_filter("All files", &["*"]);
+    if let Some(dir) = current
+        .as_deref()
+        .and_then(|p| PathBuf::from(p).parent().map(|d| d.to_path_buf()))
+    {
+        dialog = dialog.set_directory(dir);
+    }
+    let app2 = app.clone();
+    dialog.pick_file(move |file| {
+        let Some(path) = file.and_then(|f| f.into_path().ok()) else {
+            return;
+        };
+        let st = app2.state::<AppState>();
+        let path = path.to_string_lossy().into_owned();
+        let r = ensure_no_dvr_update(&st).and_then(|_| {
+            st.with_settings(|s| {
+                s.dvr_firmware = Some(path.clone());
+                Ok(())
+            })
+        });
+        if let Err(e) = r {
+            logger::error("app", e);
+        }
+    });
+    Ok(())
+}
+
+/// Update the DVR behind `port` to the Setup → DVR update package.
+#[tauri::command]
+pub fn dvr_update_start(app: AppHandle, port: String) -> Res<()> {
+    app.state::<AppState>().dvr_update.start(&app, &port)
+}
+
+#[tauri::command]
+pub fn dvr_update_cancel(app: AppHandle, port: String) -> Res<()> {
+    app.state::<AppState>().dvr_update.cancel(&app, &port)
+}
+
+/// Remove a finished update's result from the DVR Monitor view.
+#[tauri::command]
+pub fn dvr_update_dismiss(app: AppHandle, port: String) -> Res<()> {
+    app.state::<AppState>().dvr_update.dismiss(&app, &port);
     Ok(())
 }
 

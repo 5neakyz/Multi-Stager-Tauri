@@ -100,6 +100,15 @@ export const api = {
   powerStartCycle: (port: string, onMinutes: number, offMinutes: number) =>
     call<void>('power_start_cycle', { port, onMinutes, offMinutes }),
   powerStopCycle: () => call<void>('power_stop_cycle'),
+  powerInterruptCycle: () => call<void>('power_interrupt_cycle'),
+  powerConnect: (port: string) => call<void>('power_connect', { port }),
+  powerDisconnect: () => call<void>('power_disconnect'),
+
+  ioConnect: (port: string) => call<void>('io_connect', { port }),
+  ioDisconnect: () => call<void>('io_disconnect'),
+  ioSetChannel: (channel: number, on: boolean) => call<void>('io_set_channel', { channel, on }),
+  ioAllOff: () => call<void>('io_all_off'),
+  ioRefresh: () => call<void>('io_refresh'),
 
   dvrStart: (ports: string[]) => call<void>('dvr_start', { ports }),
   dvrStop: (ports?: string[]) => call<void>('dvr_stop', { ports }),
@@ -108,6 +117,11 @@ export const api = {
     call<void>('dvr_set_unlocked', { port, unlocked }),
   getDvr: () => call<DvrView[]>('get_dvr'),
   clearDvr: (port?: string) => call<void>('clear_dvr', { port }),
+  pickDvrFirmware: () => call<void>('pick_dvr_firmware'),
+  setDvrFirmware: (path: string | null) => call<void>('set_dvr_firmware', { path }),
+  dvrUpdateStart: (port: string) => call<void>('dvr_update_start', { port }),
+  dvrUpdateCancel: (port: string) => call<void>('dvr_update_cancel', { port }),
+  dvrUpdateDismiss: (port: string) => call<void>('dvr_update_dismiss', { port }),
   getDvrResults: () => call<DvrResults>('get_dvr_results'),
   clearDvrResults: () => call<void>('clear_dvr_results'),
   exportDvrResults: () => call<void>('export_dvr_results'),

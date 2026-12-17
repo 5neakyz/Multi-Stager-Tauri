@@ -19,12 +19,15 @@ import type {
   DevLogStatus,
   DeviceView,
   DvrChange,
+  DvrFirmwareView,
   DvrResults,
+  DvrUpdateView,
   DvrView,
   LogEntry,
   PathsView,
   PortInfo,
   PowerView,
+  IoView,
   RunView,
   Settings,
   StepView,
@@ -56,8 +59,19 @@ export const app = $state({
   devLogs: [] as DevLogEntry[],
   commands: [] as CommandView[],
   power: null as unknown as PowerView,
+  io: null as unknown as IoView,
   dvr: [] as DvrView[],
   dvrChanges: [] as DvrChange[],
+  /** Setup → DVR update: the package the DVR Monitor's Update button installs. */
+  dvrFirmware: {
+    path: null,
+    fileName: null,
+    fileSize: null,
+    fileExists: false,
+    version: null,
+  } as DvrFirmwareView,
+  /** DVR firmware updates, running or finished, one per port. */
+  dvrUpdates: [] as DvrUpdateView[],
   /** The DVR results CSV (Database → DVR). */
   dvrResults: { path: '', rows: [] } as DvrResults,
   /** Records backup (Settings → Files → Backups). */
@@ -101,7 +115,10 @@ export async function initApp() {
     listen('devlog://cleared', () => (app.devLogs = [])),
     listen<DevLogStatus>('state://devlog', (e) => (app.devLog = e.payload)),
     listen<PowerView>('state://power', (e) => (app.power = e.payload)),
+    listen<IoView>('state://io', (e) => (app.io = e.payload)),
     listen<DvrView[]>('state://dvr', (e) => (app.dvr = e.payload)),
+    listen<DvrFirmwareView>('state://dvr-firmware', (e) => (app.dvrFirmware = e.payload)),
+    listen<DvrUpdateView[]>('state://dvr-update', (e) => (app.dvrUpdates = e.payload)),
     listen<DvrChange>('dvr://change', (e) => {
       app.dvrChanges.push(e.payload);
       if (app.dvrChanges.length > DVR_CHANGE_LIMIT)
@@ -151,7 +168,10 @@ function applySnapshot(s: AppSnapshot) {
   app.devLogs = [...s.devLogs, ...app.devLogs.filter((l) => !knownDev.has(l.seq))];
   app.commands = s.commands;
   app.power = s.power;
+  app.io = s.io;
   app.dvr = s.dvr;
+  app.dvrFirmware = s.dvrFirmware;
+  app.dvrUpdates = s.dvrUpdates;
   app.backup = s.backup;
   const knownDvr = new Set(s.dvrChanges.map((c) => c.seq));
   app.dvrChanges = [...s.dvrChanges, ...app.dvrChanges.filter((c) => !knownDvr.has(c.seq))];
@@ -169,6 +189,11 @@ export function readyCount() {
 
 export function isRunning() {
   return app.run?.running ?? false;
+}
+
+/** A DVR firmware update is running on some port. */
+export function isDvrUpdating() {
+  return app.dvrUpdates.some((u) => u.active);
 }
 
 /** Why the status bar shows a backup warning, or null (plan §2.9). */

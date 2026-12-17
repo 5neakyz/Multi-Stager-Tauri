@@ -19,12 +19,18 @@ pub const PATHS: &str = "state://paths";
 pub const DEVLOG: &str = "state://devlog";
 /// `PowerView` whenever the bench power supply state changes.
 pub const POWER: &str = "state://power";
+/// `IoView` whenever the bench IO board state changes.
+pub const IO: &str = "state://io";
 /// `DvrView[]` whenever the DVR monitor's state changes (≤1/s per port).
 pub const DVR: &str = "state://dvr";
 /// `DvrChange`: new change lines from the DVR monitor.
 pub const DVR_CHANGE: &str = "dvr://change";
 /// Port name (or null = all): the DVR view's change lines were cleared.
 pub const DVR_CLEARED: &str = "dvr://cleared";
+/// `DvrFirmwareView`: the Setup → DVR update package and its version.
+pub const DVR_FIRMWARE: &str = "state://dvr-firmware";
+/// `DvrUpdateView[]` whenever a DVR firmware update changes (≤10/s).
+pub const DVR_UPDATE: &str = "state://dvr-update";
 /// The DVR results CSV (`dvr_records.csv`) changed: the complete [`crate::dvr::DvrResults`].
 pub const DVR_RESULTS: &str = "state://dvr-results";
 

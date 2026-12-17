@@ -225,7 +225,7 @@
         v.btName,
         v.btName === 'pass'
           ? 'Bluetooth name — matches the last 6 digits of the IMEI'
-          : 'Bluetooth name — does not match the last 6 digits of the IMEI (Maintenance → Reset Bluetooth Name)',
+          : 'Bluetooth name — does not match the last 6 digits of the IMEI (Devices → Maintenance → Reset Bluetooth Name)',
       )}
     {/if}
     {#if rd && active && rd.total}

@@ -38,6 +38,9 @@ pub fn start_run(app: AppHandle) -> Result<u64, String> {
     if st.connecting.load(Ordering::Relaxed) {
         return Err("Wait for connect to finish.".into());
     }
+    if st.dvr_update.any_active() {
+        return Err("Wait for the DVR update to finish.".into());
+    }
     if st.run_active.swap(true, Ordering::SeqCst) {
         return Err("A run is already in progress.".into());
     }

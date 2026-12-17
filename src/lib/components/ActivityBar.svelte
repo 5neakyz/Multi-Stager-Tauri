@@ -6,17 +6,15 @@
 
   type Item = { id: string; icon: string; title: string };
 
-  const maintenance: Item = { id: 'maintenance', icon: 'codicon-tools', title: 'Maintenance' };
   const logs: Item = { id: 'logs', icon: 'codicon-output', title: 'Logs' };
   // Database (tracker + DVR CSVs); its view id stays 'tracker'.
   const tracker: Item = { id: 'tracker', icon: 'codicon-database', title: 'Database' };
-  // Maintenance, Database and Logs can be hidden in Settings → General. Logs
+  // Database and Logs can be hidden in Settings → General. Logs
   // still shows while the dev log, DVR monitor or power supply is on (its Dev /
   // DVR monitor / Power tabs).
   const base = $derived<Item[]>([
     { id: 'devices', icon: 'codicon-terminal', title: 'Devices' },
     { id: 'setup', icon: 'codicon-plug', title: 'Setup — ports & staging steps' },
-    ...(app.settings.showMaintenance ? [maintenance] : []),
     ...(app.settings.showTracker ? [tracker] : []),
     ...(app.settings.showLogs || app.settings.devLog || app.settings.dvrMonitor || app.settings.powerSupply
       ? [logs]

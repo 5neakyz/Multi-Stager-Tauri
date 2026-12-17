@@ -43,6 +43,17 @@
 //! device's [`SimDvr`] option can make one camera fault or leave the DVR out;
 //! [`SimStorage`] picks the drive size or none.
 //!
+//! DVR firmware update: a pushed `.deb` (an `ar` archive) is stored and the
+//! unit restarts, like a real tracker. `ESC 9 e u` opens the DVR Firmware
+//! Update screen, which follows the real state sequence (0 no package, 1
+//! validating, 3 stored, `u` → 5 waiting for the DVR → 7/8 sending at
+//! ~6 KB/s → 9 DVR validating → 10 sent; `c` resets). A DVR that isn't
+//! connected never answers (state 5 forever, like the failed bench run).
+//! Every simulated unit starts with a package stored (version
+//! [`profile::DVR_FW_UPDATE`]), so `9 e u` shows state 3 straight away. On
+//! state 10 the DVR reboots (its timeline restarts) and then reports the
+//! package's `Version:` (from its control file, else [`profile::DVR_FW_UPDATE`]).
+//!
 //! Bench power: switching the simulated supply (`SIMPSU`) ON / OFF powers
 //! the simulated mains units ([`set_bench_power`]): OFF goes silent, ON
 //! cold-boots them, so a power cycle looks like the real bench.
@@ -62,7 +73,7 @@ use serde::{Deserialize, Serialize};
 
 use self::profile::{BootInfo, BootKind, CamSim, DvrSim, FirmwareInstall, Gprs, StatusInfo};
 use super::transport::Transport;
-use crate::parsing::personality;
+use crate::parsing::{dvr_update, personality};
 use crate::protocol::xmodem::{self, ACK, CAN, EOT, NAK, PAD, SOH, STX};
 
 const ESC: u8 = 0x1B;
@@ -383,6 +394,10 @@ struct Flash {
     config_text: Option<String>,
     /// `Root Key Hash`, set by a certificate push.
     root_key: Option<String>,
+    /// The DVR's `F/W Version` (the DVR is part of the bench unit).
+    dvr_fw: String,
+    /// A stored DVR package: its version and size.
+    dvr_package: Option<(String, usize)>,
 }
 
 impl Flash {
@@ -397,6 +412,10 @@ impl Flash {
             personality_ver: None,
             config_text: None,
             root_key: None,
+            dvr_fw: profile::DVR_FW.into(),
+            // Units leave the factory with a DVR package already stored, so
+            // `9 e u` opens at state 3 without a push first.
+            dvr_package: Some((profile::DVR_FW_UPDATE.into(), profile::DVR_PACKAGE_SIZE)),
         }
     }
 }
@@ -446,6 +465,18 @@ enum Screen {
     Status,
     Production,
     Dvr,
+    DvrUpdate,
+}
+
+/// Bytes a second the tracker sends a package to the DVR (488688 B in 84 s).
+const DVR_SEND_RATE: u64 = 5_800;
+
+/// The DVR Firmware Update state machine (runs whatever screen is showing).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DvrUpdateSim {
+    state: u32,
+    /// When `state` was entered.
+    since: Instant,
 }
 
 enum Mode {
@@ -463,6 +494,8 @@ enum Mode {
     /// On the DVR Commissioning screen: its action keys are not simulated
     /// (they are live DVR commands on a real unit); ESC leaves.
     Dvr,
+    /// On the DVR Firmware Update screen: `u` and `c` work; ESC leaves.
+    DvrUpdate,
     /// Battery unit asleep. The first key starts the wake-up.
     Asleep {
         waking: bool,
@@ -531,6 +564,9 @@ pub struct SimTransport {
     dvr_storage: SimStorage,
     /// Last [`bench_power`] change this unit has followed.
     power_gen: u64,
+    /// The DVR rebooted after a firmware update: its timeline restarts here.
+    dvr_boot: Option<Instant>,
+    dvr_update: Option<DvrUpdateSim>,
 }
 
 impl SimTransport {
@@ -575,6 +611,8 @@ impl SimTransport {
             dvr: dev.dvr,
             dvr_storage: dev.dvr_storage,
             power_gen: bench_power().1,
+            dvr_boot: None,
+            dvr_update: None,
         };
         if sim.kind == SimBehaviour::OnBattery {
             sim.mode = Mode::Asleep { waking: false };
@@ -731,7 +769,10 @@ impl SimTransport {
         // Battery: sleep after a minute without keys (not mid-download / boot).
         if self.kind == SimBehaviour::OnBattery
             && self.present
-            && matches!(self.mode, Mode::Idle | Mode::Menu | Mode::Advanced(_) | Mode::Dvr)
+            && matches!(
+                self.mode,
+                Mode::Idle | Mode::Menu | Mode::Advanced(_) | Mode::Dvr | Mode::DvrUpdate
+            )
             && !self.is_deaf()
             && now.saturating_duration_since(self.last_activity) >= self.t(BATTERY_SLEEP_MS)
         {
@@ -752,6 +793,8 @@ impl SimTransport {
             }
         }
 
+        self.advance_dvr_update(now);
+
         // Live screens (real-time cadence).
         if let Some((screen, next)) = self.refresh
             && now >= next
@@ -759,13 +802,14 @@ impl SimTransport {
             let period = match screen {
                 Screen::Status => Duration::from_secs(1),
                 Screen::Production => Duration::from_secs(2),
-                Screen::Dvr => Duration::from_secs(1),
+                Screen::Dvr | Screen::DvrUpdate => Duration::from_secs(1),
             };
             self.refresh = Some((screen, now + period));
             match screen {
                 Screen::Status => self.draw_status(),
                 Screen::Production => self.draw_production(),
                 Screen::Dvr => self.draw_dvr(),
+                Screen::DvrUpdate => self.draw_dvr_update(),
             }
         }
     }
@@ -946,6 +990,10 @@ impl SimTransport {
             self.emit(&menu);
             return;
         }
+        if matches!(self.mode, Mode::DvrUpdate) {
+            self.on_dvr_update_key(b);
+            return;
+        }
         if matches!(self.mode, Mode::Menu) {
             if !self.model.main_keys().contains(&b) {
                 return;
@@ -1053,6 +1101,19 @@ impl SimTransport {
                 self.draw_dvr();
                 self.refresh = Some((Screen::Dvr, Instant::now() + Duration::from_secs(1)));
             }
+            b"eu" => {
+                self.mode = Mode::DvrUpdate;
+                if self.dvr_update.is_none() {
+                    let state = if self.flash.dvr_package.is_some() {
+                        dvr_update::state::STORED
+                    } else {
+                        dvr_update::state::NO_PACKAGE
+                    };
+                    self.set_dvr_update(state, Instant::now());
+                }
+                self.draw_dvr_update();
+                self.refresh = Some((Screen::DvrUpdate, Instant::now() + Duration::from_secs(1)));
+            }
             // Screens the sim doesn't have: ignore the key.
             _ => self.mode = Mode::Advanced(Vec::new()),
         }
@@ -1157,6 +1218,18 @@ impl SimTransport {
             payload.pop();
         }
         self.last_received = payload.clone();
+
+        // A DVR package (`.deb`): stored for `9 e u`, then the unit restarts.
+        if payload.starts_with(b"!<arch>\n") {
+            let version = dvr_update::version_in_deb(&payload)
+                .unwrap_or_else(|| profile::DVR_FW_UPDATE.to_string());
+            self.flash.dvr_package = Some((version, payload.len()));
+            self.save_flash();
+            self.dvr_update = None;
+            self.emit("\r\nStarting reboot sequence...\r\n\r\nResetting in two seconds...\r\n");
+            self.reboot_in_two_seconds();
+            return;
+        }
 
         let text = String::from_utf8_lossy(&payload);
         let trimmed = text.trim_start_matches('\u{feff}').trim_start();
@@ -1345,7 +1418,11 @@ impl SimTransport {
     /// What the DVR shows now, from the time since the unit booted
     /// (timeline: the `DVR_*_MS` constants, from the real bench logs).
     fn dvr_state(&self) -> DvrSim {
-        let up = self.boot.elapsed();
+        // After an update the DVR reboots on its own; a tracker boot restarts it too.
+        let up = match self.dvr_boot {
+            Some(t) => t.elapsed().min(self.boot.elapsed()),
+            None => self.boot.elapsed(),
+        };
         let at = |ms: u64| up >= self.t(ms);
         if self.dvr == SimDvr::None || !at(DVR_IDENTIFY_MS) {
             return DvrSim::absent();
@@ -1391,6 +1468,7 @@ impl SimTransport {
         DvrSim {
             identified: true,
             connected,
+            fw: self.flash.dvr_fw.clone(),
             mac: self.dvr_mac(),
             battery,
             fault,
@@ -1402,6 +1480,89 @@ impl SimTransport {
 
     fn draw_dvr(&mut self) {
         let s = profile::dvr_screen(&self.dvr_state());
+        self.emit(&s);
+    }
+
+    // ---- DVR firmware update (`ESC 9 e u`) ------------------------------------------
+
+    fn set_dvr_update(&mut self, state: u32, since: Instant) {
+        self.dvr_update = Some(DvrUpdateSim { state, since });
+    }
+
+    /// How long the tracker takes to send the stored package to the DVR.
+    fn dvr_send_time(&self) -> Duration {
+        let size = self.flash.dvr_package.as_ref().map_or(0, |p| p.1) as u64;
+        self.t(size * 1000 / DVR_SEND_RATE)
+    }
+
+    /// Time-driven update states.
+    fn advance_dvr_update(&mut self, now: Instant) {
+        use dvr_update::state::*;
+        let Some(u) = self.dvr_update else { return };
+        let after = |ms: u64| now.saturating_duration_since(u.since) >= self.t(ms);
+        match u.state {
+            VALIDATING if after(1_000) => {
+                let next = if self.flash.dvr_package.is_some() { STORED } else { NO_PACKAGE };
+                self.set_dvr_update(next, now);
+            }
+            // The DVR answers once it is connected; a missing DVR never does.
+            WAITING_FOR_DVR if after(1_400) && self.dvr_state().connected => {
+                self.set_dvr_update(SENDING, now);
+            }
+            SENDING if now.saturating_duration_since(u.since) >= self.dvr_send_time() => {
+                self.set_dvr_update(SENDING_LAST, now);
+            }
+            SENDING_LAST if after(1_000) => self.set_dvr_update(DVR_VALIDATING, now),
+            DVR_VALIDATING if after(1_000) => {
+                // Sent: the DVR reboots into the new firmware.
+                if let Some((version, _)) = &self.flash.dvr_package {
+                    self.flash.dvr_fw = format!("1.0.1_{version}");
+                    self.save_flash();
+                }
+                self.dvr_boot = Some(now);
+                self.set_dvr_update(SENT, now);
+            }
+            _ => {}
+        }
+    }
+
+    fn on_dvr_update_key(&mut self, b: u8) {
+        use dvr_update::state::*;
+        let now = Instant::now();
+        match (b, self.dvr_update.map(|u| u.state)) {
+            (b'u', Some(STORED)) => self.set_dvr_update(WAITING_FOR_DVR, now),
+            // After "update sent" the package is gone.
+            (b'c', Some(SENT)) => {
+                self.flash.dvr_package = None;
+                self.save_flash();
+                self.set_dvr_update(NO_PACKAGE, now);
+            }
+            (b'c', _) => self.set_dvr_update(VALIDATING, now),
+            _ => return,
+        }
+        self.draw_dvr_update();
+    }
+
+    fn draw_dvr_update(&mut self) {
+        use dvr_update::state::*;
+        let Some(u) = self.dvr_update else { return };
+        let dvr = self.dvr_state();
+        let size = self.flash.dvr_package.as_ref().map_or(0, |p| p.1) as u64;
+        let sending = match u.state {
+            SENDING => {
+                let total = self.dvr_send_time().as_secs_f64().max(f64::EPSILON);
+                let part = (u.since.elapsed().as_secs_f64() / total).min(1.0);
+                Some(((size as f64 * part) as u64).min(size.saturating_sub(32)))
+            }
+            SENDING_LAST => Some(size.saturating_sub(32)),
+            _ => None,
+        };
+        let s = profile::dvr_update_screen(&profile::DvrUpdateFrame {
+            version: dvr.identified.then_some(dvr.fw.as_str()),
+            state: u.state,
+            progress: sending.map(|n| (n, size)),
+            secs: u.since.elapsed().as_secs() + 1,
+        });
         self.emit(&s);
     }
 

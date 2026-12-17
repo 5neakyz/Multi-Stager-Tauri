@@ -23,13 +23,19 @@ fn ensure_idle(st: &AppState) -> Result<(), String> {
     if st.connecting.load(Ordering::Relaxed) {
         return Err("Already connecting…".into());
     }
+    if st.dvr_update.any_active() {
+        return Err("A DVR update is in progress — cancel it first.".into());
+    }
     Ok(())
 }
 
 pub fn connect(app: AppHandle) -> Result<(), String> {
     let st = app.state::<AppState>();
     ensure_idle(&st)?;
-    let selected = st.settings.lock().unwrap().selected_ports.clone();
+    let (selected, skip_check) = {
+        let s = st.settings.lock().unwrap();
+        (s.selected_ports.clone(), s.skip_alive_check)
+    };
     if selected.is_empty() {
         return Err("Select at least one port in Setup.".into());
     }
@@ -67,7 +73,16 @@ pub fn connect(app: AppHandle) -> Result<(), String> {
             }
         }
         st.emit_devices();
-        probe_handles(&app2, handles);
+        if skip_check {
+            // Settings → Devices: no alive check, the open port is usable as is.
+            for h in &handles {
+                st.devices.set_state(&h.port, DeviceState::Ready, None);
+                logger::info(&h.port, "Ready (alive check skipped)");
+            }
+            st.emit_devices();
+        } else {
+            probe_handles(&app2, handles);
+        }
 
         st.connecting.store(false, Ordering::Relaxed);
         st.emit_connecting();
